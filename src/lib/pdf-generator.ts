@@ -174,7 +174,7 @@ function extractFileId(url?: string | null): string | null {
   return match ? match[1] : null;
 }
 
-const PER_FILE_TIMEOUT_MS = 6000;
+const PER_FILE_TIMEOUT_MS = 12000;
 const MAX_FETCH_CONCURRENCY = 5;
 
 interface ResolvedFileResult {

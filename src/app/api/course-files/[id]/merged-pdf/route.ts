@@ -12,7 +12,7 @@ import { noStoreJson } from '@/lib/api-response';
 import { generatePdfBuffer } from '@/lib/pdf-generator';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export async function GET(req: NextRequest, props: { params: Promise<{ id: string }> }) {
   try {
