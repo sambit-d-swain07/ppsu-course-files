@@ -69,10 +69,6 @@ export default function FacultyDashboard() {
 
   return (
     <div>
-      <div className="univ-page-header">
-        <h1 className="univ-page-title">Faculty Dashboard</h1>
-      </div>
-
       {error && (
         <div
           className="alert alert-danger mb-4"
@@ -83,7 +79,7 @@ export default function FacultyDashboard() {
         </div>
       )}
 
-      {/* Summary Strip */}
+      {/* Four Stat Boxes */}
       <div className="univ-summary-strip">
         <div className="univ-summary-cell">
           <div className="univ-summary-label">Assigned Courses</div>
@@ -109,198 +105,160 @@ export default function FacultyDashboard() {
         </div>
       </div>
 
-      {/* Course Files Panel */}
-      <section className="univ-panel" aria-labelledby="my-course-files-heading">
-        <div className="univ-panel-header">
-          <h2 id="my-course-files-heading" className="univ-section-title">
-            My Course Files
-          </h2>
-          <Link href="/faculty/course-files" prefetch={false} className="univ-text-link">
-            View All Courses
-          </Link>
+      {/* Section Heading */}
+      <div
+        className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3"
+        style={{ marginBottom: '16px' }}
+      >
+        <div className="d-flex align-items-baseline gap-2">
+          <h1 className="univ-section-title">My Course Files</h1>
+          <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ppsu-text-secondary)' }}>
+            {totalCourses} Allocated
+          </span>
         </div>
+        <Link href="/faculty/course-files" prefetch={false} className="univ-text-link">
+          View All Courses
+        </Link>
+      </div>
 
-        {loading ? (
-          <div className="p-4 d-flex flex-column gap-3">
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="skeleton-box"
-                style={{ height: '56px', width: '100%', borderRadius: '6px' }}
-              />
-            ))}
-          </div>
-        ) : courses.length === 0 ? (
-          <div className="p-4 text-center">
-            <p className="mb-1" style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ppsu-navy-900)' }}>
-              No courses assigned yet
-            </p>
-            <p className="univ-meta-text mb-0">
-              Assigned subjects for the current semester will appear here once allocated by the coordinator.
-            </p>
-          </div>
-        ) : (
-          <>
-            {/* Desktop Table */}
-            <div className="table-responsive d-none d-md-block">
-              <table className="univ-table">
-                <thead>
-                  <tr>
-                    <th>Course</th>
-                    <th>Term &amp; Division</th>
-                    <th>Checklist Progress</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {courses.map((course) => {
-                    const isLabBatch = course.access?.mode === 'LAB_BATCH';
-                    const total = isLabBatch ? course.labTotal || 5 : TOTAL_CHECKLIST_ITEMS;
-                    const completed = isLabBatch
-                      ? Math.min(total, course.labProgress ?? 0)
-                      : Math.min(TOTAL_CHECKLIST_ITEMS, course.progress || 0);
-                    const percent = Math.min(100, Math.round((completed / total) * 100));
-                    const division = course.division || course.subject?.division;
-                    const updatedText = timeAgo(course.lastUpdated);
-
-                    return (
-                      <tr key={course.id}>
-                        <td>
-                          <div style={{ fontWeight: 600, color: 'var(--ppsu-navy-900)' }}>
-                            {course.courseCode} — {course.courseTitle}
-                          </div>
-                          {(updatedText || (course.totalScore !== undefined && course.totalScore !== null)) && (
-                            <div className="univ-meta-text">
-                              {updatedText ? `Updated ${updatedText}` : ''}
-                              {updatedText && course.totalScore !== undefined && course.totalScore !== null ? ' · ' : ''}
-                              {course.totalScore !== undefined && course.totalScore !== null
-                                ? `Score: ${course.totalScore}/200${course.rating ? ` (${course.rating})` : ''}`
-                                : ''}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <div>
-                            {division ? `Division ${division}` : 'All Divisions'}
-                            {isLabBatch && course.access?.batch ? ` · Batch ${course.access.batch}` : ''}
-                          </div>
-                          <div className="univ-meta-text">
-                            {course.semester} · {course.academicYear}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="d-flex align-items-center gap-2 mb-1">
-                            <span style={{ fontWeight: 600 }}>{percent}%</span>
-                            <span className="univ-meta-text">
-                              ({completed}/{total} items)
-                            </span>
-                          </div>
-                          <div className="univ-progress-track">
-                            <div
-                              className="univ-progress-fill"
-                              style={{ width: `${percent}%` }}
-                            />
-                          </div>
-                        </td>
-                        <td>
-                          <span className={getStatusBadgeClass(course.status)}>
-                            {getStatusLabel(course.status)}
-                          </span>
-                        </td>
-                        <td>
-                          <div className="d-flex align-items-center gap-3">
-                            <Link
-                              href={`/faculty/course-files/${course.id}`}
-                              prefetch={false}
-                              className="univ-action-btn"
-                            >
-                              Open Checklist
-                            </Link>
-                            <Link
-                              href={`/report/${course.id}`}
-                              prefetch={false}
-                              className="univ-text-link"
-                            >
-                              Report
-                            </Link>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+      {/* Course Cards Grid */}
+      {loading ? (
+        <div className="univ-card-grid">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="univ-course-card">
+              <div className="skeleton-box" style={{ height: '180px', width: '100%', borderRadius: '6px' }} />
             </div>
+          ))}
+        </div>
+      ) : courses.length === 0 ? (
+        <div className="univ-course-card text-center py-5">
+          <p className="mb-1" style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ppsu-navy-900)' }}>
+            No courses assigned yet
+          </p>
+          <p className="mb-0" style={{ fontSize: '14px', color: 'var(--ppsu-text-secondary)' }}>
+            Assigned subjects for the current semester will appear here once allocated by the coordinator.
+          </p>
+        </div>
+      ) : (
+        <div className="univ-card-grid">
+          {courses.map((course) => {
+            const isLabBatch = course.access?.mode === 'LAB_BATCH';
+            const total = isLabBatch ? course.labTotal || 5 : TOTAL_CHECKLIST_ITEMS;
+            const completed = isLabBatch
+              ? Math.min(total, course.labProgress ?? 0)
+              : Math.min(TOTAL_CHECKLIST_ITEMS, course.progress || 0);
+            const percent = Math.min(100, Math.round((completed / total) * 100));
+            const division = course.division || course.subject?.division;
+            const updatedText = timeAgo(course.lastUpdated);
 
-            {/* Mobile List */}
-            <div className="d-md-none">
-              {courses.map((course, idx) => {
-                const isLabBatch = course.access?.mode === 'LAB_BATCH';
-                const total = isLabBatch ? course.labTotal || 5 : TOTAL_CHECKLIST_ITEMS;
-                const completed = isLabBatch
-                  ? Math.min(total, course.labProgress ?? 0)
-                  : Math.min(TOTAL_CHECKLIST_ITEMS, course.progress || 0);
-                const percent = Math.min(100, Math.round((completed / total) * 100));
-                const division = course.division || course.subject?.division;
-                const updatedText = timeAgo(course.lastUpdated);
+            const metaParts = [
+              division ? `Division ${division}` : null,
+              course.semester || null,
+              course.academicYear || null,
+              isLabBatch && course.access?.batch ? `Batch ${course.access.batch}` : null,
+            ].filter(Boolean);
 
-                return (
-                  <div
-                    key={course.id}
-                    className="p-3"
-                    style={{
-                      borderBottom: idx < courses.length - 1 ? '1px solid var(--ppsu-border)' : 'none',
-                    }}
-                  >
-                    <div className="d-flex justify-content-between align-items-start gap-2 mb-2">
-                      <div>
-                        <div style={{ fontWeight: 600, color: 'var(--ppsu-navy-900)' }}>
-                          {course.courseCode} — {course.courseTitle}
-                        </div>
-                        <div className="univ-meta-text">
-                          {division ? `Division ${division} · ` : ''}
-                          {course.semester} · {course.academicYear}
-                          {isLabBatch && course.access?.batch ? ` · Batch ${course.access.batch}` : ''}
-                        </div>
-                      </div>
-                      <span className={getStatusBadgeClass(course.status)}>
-                        {getStatusLabel(course.status)}
-                      </span>
-                    </div>
-
-                    <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
-                      <span className="univ-meta-text">
-                        Checklist: {completed}/{total} ({percent}%)
-                      </span>
-                      {updatedText && (
-                        <span className="univ-meta-text">Updated {updatedText}</span>
-                      )}
-                    </div>
-
-                    <div className="d-flex align-items-center gap-3">
-                      <Link
-                        href={`/faculty/course-files/${course.id}`}
-                        prefetch={false}
-                        className="univ-action-btn flex-grow-1"
-                      >
-                        Open Checklist
-                      </Link>
-                      <Link
-                        href={`/report/${course.id}`}
-                        prefetch={false}
-                        className="univ-text-link"
-                      >
-                        Report
-                      </Link>
-                    </div>
+            return (
+              <article key={course.id} className="univ-course-card">
+                <div>
+                  {/* 1. Course code on the left, status on the right */}
+                  <div className="d-flex align-items-center justify-content-between gap-2 mb-2">
+                    <span
+                      style={{
+                        fontSize: '14px',
+                        fontWeight: 600,
+                        color: 'var(--ppsu-text-secondary)',
+                      }}
+                    >
+                      {course.courseCode}
+                    </span>
+                    <span className={getStatusBadgeClass(course.status)}>
+                      {getStatusLabel(course.status)}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </section>
+
+                  {/* 2. Course name, up to 2 lines with reserved height */}
+                  <h2 className="univ-course-title mb-2" title={course.courseTitle}>
+                    {course.courseTitle}
+                  </h2>
+
+                  {/* 3. Division, semester and year on one line */}
+                  <div
+                    className="text-truncate mb-1"
+                    style={{ fontSize: '14px', color: 'var(--ppsu-text-secondary)' }}
+                  >
+                    {metaParts.join(' · ')}
+                  </div>
+
+                  {/* 4. Last updated (+ score if evaluated) */}
+                  <div style={{ fontSize: '14px', color: 'var(--ppsu-text-secondary)' }}>
+                    {updatedText ? `Updated ${updatedText}` : 'Not updated yet'}
+                    {course.totalScore !== undefined && course.totalScore !== null
+                      ? ` · Score: ${course.totalScore}/200${course.rating ? ` (${course.rating})` : ''}`
+                      : ''}
+                  </div>
+                </div>
+
+                <div>
+                  {/* 5. Progress label on the left, count & percentage on the right, bar below */}
+                  <div className="d-flex align-items-center justify-content-between gap-2 mb-2">
+                    <span style={{ fontSize: '14px', color: 'var(--ppsu-text-secondary)' }}>
+                      {isLabBatch ? `Checklist Progress (Batch ${course.access?.batch})` : 'Checklist Progress'}
+                    </span>
+                    <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--ppsu-navy-900)' }}>
+                      {completed}/{total} ({percent}%)
+                    </span>
+                  </div>
+
+                  <div
+                    className="univ-progress-track mb-3"
+                    style={{ width: '100%' }}
+                  >
+                    <div
+                      className="univ-progress-fill"
+                      style={{ width: `${percent}%` }}
+                    />
+                  </div>
+
+                  {/* 6. Checklist Form button filling the width, print button beside it */}
+                  <div className="d-flex align-items-center gap-2">
+                    <Link
+                      href={`/faculty/course-files/${course.id}`}
+                      prefetch={false}
+                      className="univ-action-btn flex-grow-1"
+                    >
+                      Checklist Form
+                    </Link>
+                    <Link
+                      href={`/report/${course.id}`}
+                      prefetch={false}
+                      className="univ-print-btn"
+                      title="Print Course File Report"
+                      aria-label={`Print report for ${course.courseCode}`}
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="18"
+                        height="18"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M6 9V4h12v5M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v6H6v-6z"
+                        />
+                      </svg>
+                    </Link>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

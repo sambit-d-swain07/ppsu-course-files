@@ -901,6 +901,68 @@ textarea:focus-visible,
   color: var(--ppsu-primary-hover);
 }
 
+.univ-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ppsu-space-4);
+}
+
+@media (max-width: 991.98px) {
+  .univ-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639.98px) {
+  .univ-card-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.univ-course-card {
+  background-color: var(--ppsu-card);
+  border: 1px solid var(--ppsu-border);
+  border-radius: var(--ppsu-radius);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--ppsu-space-4);
+}
+
+.univ-course-title {
+  font-size: var(--ppsu-text-heading);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ppsu-navy-900);
+  min-height: calc(18px * 1.35 * 2);
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.univ-print-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  background-color: #ffffff;
+  color: var(--ppsu-navy-900);
+  border: 1px solid var(--ppsu-border);
+  border-radius: var(--ppsu-radius);
+  text-decoration: none;
+}
+
+.univ-print-btn:hover {
+  background-color: var(--ppsu-bg);
+  border-color: #cbd5e1;
+  color: var(--ppsu-primary);
+}
+
 /* ERP Split Screen Login Page */
 .erp-login-wrapper {
   min-height: 100vh;
