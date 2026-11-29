@@ -98,6 +98,25 @@ export default function CoordinatorReviewClient({ courseFileId }: { courseFileId
 
   const [actionError, setActionError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
+  const [savedSnapshot, setSavedSnapshot] = useState('');
+  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
+
+  const buildSnapshot = (
+    s: Record<number, number>,
+    r: Record<number, string>,
+    overall: string,
+    sigName: string,
+    confirmed: boolean,
+    hasNewSigFile: boolean
+  ) =>
+    JSON.stringify({
+      scores: CHECKLIST_ITEMS.map((item) => s[item.index] ?? 0),
+      itemRemarks: CHECKLIST_ITEMS.map((item) => r[item.index] ?? ''),
+      overall,
+      sigName: sigName.trim(),
+      confirmed,
+      hasNewSigFile,
+    });
 
   const fetchData = async () => {
     try {
@@ -109,11 +128,14 @@ export default function CoordinatorReviewClient({ courseFileId }: { courseFileId
       const data = await res.json();
       setCourseFile(data.courseFile);
       setChecklist(Array.isArray(data.checklistItems) ? data.checklistItems.filter(Boolean) : []);
-      setOverallRemarks(data.courseFile.coordinatorRemarks || '');
+      const initOverall = data.courseFile.coordinatorRemarks || '';
+      const initSigName = data.courseFile.reviewerSignatureName || 'Dr. S. Iyer';
+      const initConfirmed = !!data.courseFile.reviewerConfirmed;
+      setOverallRemarks(initOverall);
 
-      setReviewerSignatureName(data.courseFile.reviewerSignatureName || 'Dr. S. Iyer');
+      setReviewerSignatureName(initSigName);
       setReviewerSignatureUrl(data.courseFile.reviewerSignatureUrl || '/uploads/reviewer_sig.png');
-      setReviewerConfirmed(!!data.courseFile.reviewerConfirmed);
+      setReviewerConfirmed(initConfirmed);
 
       const initScores: Record<number, number> = {};
       const initRemarks: Record<number, string> = {};
@@ -127,6 +149,9 @@ export default function CoordinatorReviewClient({ courseFileId }: { courseFileId
       });
       setScores(initScores);
       setItemRemarks(initRemarks);
+      setSavedSnapshot(
+        buildSnapshot(initScores, initRemarks, initOverall, initSigName, initConfirmed, false)
+      );
     } catch (err: any) {
       setActionError(err.message || 'Error loading page');
     } finally {
@@ -150,6 +175,23 @@ export default function CoordinatorReviewClient({ courseFileId }: { courseFileId
   const rating = getRating(totalScore);
   const scorePercent = Math.round((totalScore / MAX_TOTAL) * 100);
   const reviewLocked = courseFile.status === 'APPROVED';
+  const currentSnapshot = buildSnapshot(
+    scores,
+    itemRemarks,
+    overallRemarks,
+    reviewerSignatureName,
+    reviewerConfirmed,
+    Boolean(reviewerSignatureFile)
+  );
+  const hasUnsavedChanges = savedSnapshot !== '' && currentSnapshot !== savedSnapshot;
+
+  const handleOpenEvaluationSheet = () => {
+    if (hasUnsavedChanges) {
+      setShowUnsavedModal(true);
+      return;
+    }
+    window.open(`/report/${courseFileId}`, '_blank', 'noopener,noreferrer');
+  };
 
   const readFileAsDataUrl = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -225,6 +267,17 @@ export default function CoordinatorReviewClient({ courseFileId }: { courseFileId
 
       const data = await res.json();
       const updatedStatus = data.courseFile?.status;
+      setSavedSnapshot(
+        buildSnapshot(
+          scores,
+          itemRemarks,
+          overallRemarks,
+          reviewerSignatureName,
+          reviewerConfirmed,
+          false
+        )
+      );
+      setReviewerSignatureFile(null);
 
       if (updatedStatus === 'NEEDS_REVISION') {
         setActionSuccess(`Evaluation submitted (Score: ${totalScore}/200). Auto-routed: Course file returned to Faculty for revision.`);
@@ -261,9 +314,13 @@ export default function CoordinatorReviewClient({ courseFileId }: { courseFileId
           <Link href={`/faculty/course-files/${courseFileId}/preview`} target="_blank" className="btn btn-warning btn-sm fw-bold d-flex align-items-center gap-1 shadow-sm">
             👁️ Preview Merged Course File
           </Link>
-          <a href="#evaluation-scoring-sheet" className="btn btn-primary btn-sm fw-bold d-flex align-items-center gap-1 shadow-sm">
-            📝 Evaluation & Scoring Sheet
-          </a>
+          <button
+            type="button"
+            onClick={handleOpenEvaluationSheet}
+            className="btn btn-primary btn-sm fw-bold d-flex align-items-center gap-1 shadow-sm"
+          >
+            📝 Evaluation &amp; Scoring Sheet
+          </button>
           <span className={`badge-custom ${statusBadgeClass(courseFile.status)}`}>
             {statusLabel(courseFile.status)}
           </span>
@@ -1142,6 +1199,31 @@ export default function CoordinatorReviewClient({ courseFileId }: { courseFileId
         </Modal.Body>
         <Modal.Footer className="py-2">
           <Button variant="secondary" size="sm" onClick={() => setViewingDoc(null)}>Close Inspection</Button>
+        </Modal.Footer>
+      </Modal>
+
+      {/* Unsaved Changes Warning Modal before opening Evaluation & Scoring Sheet */}
+      <Modal show={showUnsavedModal} onHide={() => setShowUnsavedModal(false)} centered>
+        <Modal.Header closeButton>
+          <Modal.Title className="h6 fw-bold mb-0">Unsaved Evaluation Changes</Modal.Title>
+        </Modal.Header>
+        <Modal.Body className="small">
+          You have unsaved marks, remarks, or verification changes. The Evaluation &amp; Scoring Sheet only displays saved data from the database.
+        </Modal.Body>
+        <Modal.Footer className="py-2">
+          <Button variant="secondary" size="sm" onClick={() => setShowUnsavedModal(false)}>
+            Stay &amp; Save First
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              setShowUnsavedModal(false);
+              window.open(`/report/${courseFileId}?unsaved=1`, '_blank', 'noopener,noreferrer');
+            }}
+          >
+            Open Last Saved Sheet
+          </Button>
         </Modal.Footer>
       </Modal>
     </div>

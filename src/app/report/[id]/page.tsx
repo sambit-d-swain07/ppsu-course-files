@@ -1,281 +1,471 @@
 'use client';
 
 import { useEffect, useState, use } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Spinner, Alert, Button } from 'react-bootstrap';
+import {
+  buildEvaluationSummary,
+  EVALUATION_MAX_TOTAL,
+  QUALITY_GRADE_GUIDELINES,
+} from '@/lib/evaluation-sheet';
 
-const CHECKLIST_ITEMS = [
-  { index: 1,  name: 'Institute Vision, Mission & PEO, PSO & PO', maxScore: 10 },
-  { index: 2,  name: 'Time Table of the Faculty', maxScore: 10 },
-  { index: 3,  name: 'Course information sheet with course objectives, course pre-requisites, course outcomes, i.e. Syllabus', maxScore: 10 },
-  { index: 4,  name: 'Student Name List', maxScore: 10 },
-  { index: 5,  name: 'Department Academic Calendar', maxScore: 10 },
-  { index: 6,  name: 'Course delivery details (Lesson Plan of Lecture & Lab/Tutorials)', maxScore: 10 },
-  { index: 7,  name: 'List of Laboratory (or Experiments)', maxScore: 10 },
-  { index: 8,  name: 'Laboratory Rubrics', maxScore: 10 },
-  { index: 9,  name: 'Theory Continuous Evaluation Rubrics', maxScore: 10 },
-  { index: 10, name: 'Lab Manuals/Tutorials', maxScore: 10 },
-  { index: 11, name: 'Internal Assessment 1', maxScore: 10 },
-  { index: 12, name: 'Internal Assessment 2', maxScore: 10 },
-  { index: 13, name: 'Guidelines / Documents related to Evaluation Criteria', maxScore: 10 },
-  { index: 14, name: 'Attendance register (ERP)', maxScore: 10 },
-  { index: 15, name: 'University exam', maxScore: 10 },
-  { index: 16, name: 'CO Attainment output sheet', maxScore: 10 },
-  { index: 17, name: 'PO Attainment output sheet', maxScore: 10 },
-  { index: 18, name: 'Action to be taken for next year based on CO attainment', maxScore: 10 },
-  { index: 19, name: 'Lecture notes (Out of 20 Marks)', maxScore: 20 }
-];
+function formatDate(iso?: string | Date | null): string {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function isImageUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return /^(data:image\/|https?:\/\/|\/uploads\/|\/api\/)/i.test(url);
+}
 
 export default function ReportPage({ params }: { params: Promise<{ id: string }> }) {
   const { id: courseFileId } = use(params);
+  const searchParams = useSearchParams();
+  const hasUnsavedWarning = searchParams.get('unsaved') === '1';
 
   const [courseFile, setCourseFile] = useState<any>(null);
   const [checklist, setChecklist] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
 
   useEffect(() => {
-    fetch(`/api/course-files/${courseFileId}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('Failed to load course details');
+    fetch(`/api/course-files/${courseFileId}`, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error || 'Failed to load course file evaluation sheet');
+        }
         return res.json();
       })
       .then((data) => {
         setCourseFile(data.courseFile);
-        setChecklist(data.checklistItems);
+        setChecklist(Array.isArray(data.checklistItems) ? data.checklistItems : []);
       })
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, [courseFileId]);
 
-  if (loading) return (
-    <div className="d-flex justify-content-center py-5">
-      <Spinner animation="border" variant="primary" />
-    </div>
-  );
+  const handleDownloadPdf = async () => {
+    if (!courseFile || downloadingPdf) return;
+    setDownloadingPdf(true);
+    setDownloadError('');
+    try {
+      const res = await fetch(`/api/course-files/${courseFileId}/evaluation-pdf`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || 'Failed to generate PDF');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const safeCode = String(courseFile.courseCode || 'CourseFile').replace(/[^a-zA-Z0-9_-]/g, '_');
+      a.href = url;
+      a.download = `${safeCode}_Evaluation_Checklist.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setDownloadError(err.message || 'Unable to download PDF');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
-  if (error || !courseFile) return <Alert variant="danger" className="m-4">{error || 'Course file not found'}</Alert>;
+  if (loading) {
+    return (
+      <div className="d-flex justify-content-center py-5">
+        <Spinner animation="border" variant="primary" />
+      </div>
+    );
+  }
 
-  const totalScore = courseFile.totalScore ?? checklist.reduce((sum, item) => sum + (item.score || 0), 0);
-  const ratingLabel = courseFile.rating || (totalScore > 175 ? 'Excellent' : totalScore >= 151 ? 'Good' : totalScore >= 126 ? 'Moderate & Update' : totalScore >= 101 ? 'Fair & Revise' : 'Poor & Revise');
+  if (error || !courseFile) {
+    return (
+      <Alert variant="danger" className="m-4">
+        {error || 'Course file not found'}
+      </Alert>
+    );
+  }
+
+  const summary = buildEvaluationSummary(courseFile, checklist);
+  const schoolName = courseFile.school || courseFile.faculty?.school || 'School of Engineering';
+  const facultyName = courseFile.facultyName || courseFile.faculty?.name || 'N/A';
+  const department = courseFile.department || courseFile.faculty?.department || 'N/A';
+  const semester = courseFile.semester || 'N/A';
+  const academicYear = courseFile.academicYear || '';
+  const division = courseFile.division || courseFile.subject?.division || 'N/A';
+  const evaluatorName =
+    courseFile.subject?.evaluator?.name ||
+    courseFile.reviewerSignatureName ||
+    'Assigned Evaluator';
+
+  const labTeachersList = [
+    ['A', courseFile.subject?.labTeacherA],
+    ['B', courseFile.subject?.labTeacherB],
+    ['C', courseFile.subject?.labTeacherC],
+  ]
+    .filter(([, t]) => Boolean(t?.name))
+    .map(([b, t]) => `Batch ${b}: ${t.name}`);
 
   return (
-    <div style={{ background: '#fff', minHeight: '100vh', color: '#000', fontFamily: 'Arial, sans-serif' }}>
-      {/* Top Action Bar (hidden in print) */}
-      <div className="no-print d-flex justify-content-between align-items-center p-3 bg-dark text-white border-bottom">
+    <div style={{ background: '#f5f6f8', minHeight: '100vh', color: '#000000' }}>
+      {/* Top Action Bar (hidden in print / PDF) */}
+      <div className="no-print d-flex justify-content-between align-items-center px-4 py-3 bg-white border-bottom">
         <div>
-          <h6 className="mb-0 fw-bold">Official Paper Checklist Form Print Preview</h6>
-          <small className="text-white-50">Course: {courseFile.courseCode} — {courseFile.courseTitle}</small>
+          <h6 className="mb-0" style={{ fontWeight: 600, color: '#1B2A6B' }}>
+            Course File Evaluation Checklist
+          </h6>
+          <small className="text-secondary">
+            {courseFile.courseCode} — {courseFile.courseTitle}
+          </small>
         </div>
         <div className="d-flex gap-2">
-          <Button variant="outline-light" size="sm" onClick={() => window.history.back()}>
-            ← Back
+          <Button
+            variant="outline-secondary"
+            size="sm"
+            onClick={() => window.history.back()}
+          >
+            Back
           </Button>
-          <Button variant="warning" size="sm" className="fw-bold" onClick={() => window.print()}>
-            🖨️ Print Form / Save as PDF
+          <Button
+            size="sm"
+            disabled={downloadingPdf}
+            onClick={handleDownloadPdf}
+            style={{
+              backgroundColor: '#1B2A6B',
+              borderColor: '#1B2A6B',
+              color: '#ffffff',
+              fontWeight: 600,
+            }}
+          >
+            {downloadingPdf ? 'Generating PDF...' : 'Download PDF'}
           </Button>
         </div>
       </div>
 
-      {/* Print Document Container */}
-      <div className="report-preview-viewport">
-      <div className="print-container p-4 mx-auto" style={{ maxWidth: '900px' }}>
-        {/* Form Header */}
-        <div className="border border-dark mb-3 p-3">
-          <div className="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom border-dark">
-            <div className="d-flex align-items-center gap-3">
-              <img src="/PPSUNAACA+Logo.png" alt="PPSU Logo" style={{ height: '55px', objectFit: 'contain' }} />
-              <div>
-                <h4 className="fw-bold m-0" style={{ letterSpacing: 0.5, fontSize: '20px' }}>P P SAVANI UNIVERSITY</h4>
-                <div className="small fw-semibold">School of Engineering</div>
-                <div style={{ fontSize: '10px' }} className="text-secondary">
-                  NH No.: 8, Village: Dhamdod, Ta. Mangrol, Near Kosamba, Surat - 394 125. (GUJARAT).
+      <div className="no-print mx-auto px-3" style={{ maxWidth: '820px' }}>
+        {hasUnsavedWarning && (
+          <Alert variant="warning" className="mt-3 mb-0">
+            Warning: You had unsaved changes in the evaluation form. This checklist and its PDF reflect only your last saved marks.
+          </Alert>
+        )}
+        {downloadError && (
+          <Alert variant="danger" className="mt-3 mb-0" dismissible onClose={() => setDownloadError('')}>
+            {downloadError}
+          </Alert>
+        )}
+      </div>
+
+      {/* Formal A4 Portrait Document */}
+      <div className="py-4 px-2">
+        <div
+          className="print-container bg-white mx-auto"
+          style={{
+            maxWidth: '794px',
+            padding: '28px 32px',
+            border: '1px solid #d1d5db',
+            color: '#000000',
+            fontFamily: 'Arial, Helvetica, sans-serif',
+          }}
+        >
+          {/* University & Form Header */}
+          <div style={{ border: '1px solid #000000', padding: '12px 14px', marginBottom: '12px' }}>
+            <div
+              className="d-flex justify-content-between align-items-center pb-2 mb-2"
+              style={{ borderBottom: '1px solid #000000' }}
+            >
+              <div className="d-flex align-items-center gap-3">
+                <img
+                  src="/PPSUNAACA+Logo.png"
+                  alt="PPSU Logo"
+                  style={{ height: '52px', width: 'auto', objectFit: 'contain' }}
+                />
+                <div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, letterSpacing: '0.4px' }}>
+                    P P SAVANI UNIVERSITY
+                  </div>
+                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{schoolName}</div>
+                  <div style={{ fontSize: '10.5px', color: '#333333' }}>
+                    NH No.: 8, Village: Dhamdod, Ta. Mangrol, Near Kosamba, Surat - 394 125 (Gujarat)
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="text-end">
-              <span className="badge border border-dark text-dark fw-bold px-2 py-1" style={{ fontSize: '11px' }}>
+              <div
+                style={{
+                  border: '1px solid #000000',
+                  padding: '3px 8px',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                }}
+              >
                 NAAC A+ GRADE
-              </span>
+              </div>
+            </div>
+
+            <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+              <div style={{ fontSize: '14px', fontWeight: 700, letterSpacing: '0.3px' }}>
+                COURSE FILE EVALUATION CHECKLIST
+              </div>
+              <div style={{ fontSize: '11.5px', fontWeight: 700 }}>
+                {summary.isIncomplete
+                  ? 'STATUS: DRAFT (INCOMPLETE EVALUATION)'
+                  : 'STATUS: COMPLETED'}
+              </div>
             </div>
           </div>
 
-          {/* Section 0: Faculty & Course Details */}
-          <h6 className="fw-bold text-uppercase mb-2" style={{ fontSize: '13px' }}>Faculty & Course Details</h6>
-          <div className="report-table-scroll"><table className="table table-bordered border-dark text-center align-middle mb-0" style={{ fontSize: '12px' }}>
+          {/* Faculty & Course Details Table */}
+          <table className="eval-formal-table mb-3">
             <tbody>
               <tr>
-                <td className="bg-light fw-bold text-start" style={{ width: '20%' }}>Course Faculty:</td>
-                <td className="text-start" style={{ width: '30%' }}>{courseFile.facultyName || courseFile.faculty?.name || 'N/A'}</td>
-                <td className="bg-light fw-bold text-start" style={{ width: '20%' }}>Department:</td>
-                <td className="text-start" style={{ width: '30%' }}>{courseFile.department || courseFile.faculty?.department || 'N/A'}</td>
+                <th style={{ width: '18%' }}>Faculty Name</th>
+                <td style={{ width: '32%' }}>{facultyName}</td>
+                <th style={{ width: '16%' }}>Department</th>
+                <td style={{ width: '34%' }}>{department}</td>
               </tr>
               <tr>
-                <td className="bg-light fw-bold text-start">School:</td>
-                <td className="text-start">{courseFile.school || courseFile.faculty?.school || 'School of Engineering'}</td>
-                <td className="bg-light fw-bold text-start">Semester:</td>
-                <td className="text-start">{courseFile.semester || 'N/A'}</td>
+                <th>School</th>
+                <td>{schoolName}</td>
+                <th>Semester</th>
+                <td>{academicYear ? `${semester} (${academicYear})` : semester}</td>
               </tr>
               <tr>
-                <td className="bg-light fw-bold text-start">Division:</td>
-                <td className="text-start">{courseFile.division || courseFile.subject?.division || 'N/A'}</td>
-                <td className="bg-light fw-bold text-start">Lab Teachers:</td>
-                <td className="text-start">{[
-                  ['A', courseFile.subject?.labTeacherA], ['B', courseFile.subject?.labTeacherB], ['C', courseFile.subject?.labTeacherC]
-                ].filter(([, teacher]) => teacher).map(([batch, teacher]) => `Batch ${batch}: ${teacher.name}`).join(' · ') || 'None assigned'}</td>
+                <th>Course Code</th>
+                <td style={{ fontWeight: 700 }}>{courseFile.courseCode}</td>
+                <th>Division</th>
+                <td>{division}</td>
               </tr>
               <tr>
-                <td className="bg-light fw-bold text-start">Course Code:</td>
-                <td className="text-start font-mono-ppsu fw-bold">{courseFile.courseCode}</td>
-                <td className="bg-light fw-bold text-start">Course Title:</td>
-                <td className="text-start fw-bold">{courseFile.courseTitle}</td>
+                <th>Course Title</th>
+                <td style={{ fontWeight: 700 }} colSpan={labTeachersList.length > 0 ? 1 : 3}>
+                  {courseFile.courseTitle}
+                </td>
+                {labTeachersList.length > 0 && (
+                  <>
+                    <th>Lab Teachers</th>
+                    <td>{labTeachersList.join('; ')}</td>
+                  </>
+                )}
               </tr>
             </tbody>
-          </table></div>
-        </div>
+          </table>
 
-        {/* Section 1-3: 20 Particulars Checklist Table */}
-        <h6 className="fw-bold text-uppercase mb-2" style={{ fontSize: '13px' }}>Course File Details & Evaluation Checklist</h6>
-        <div className="report-table-scroll"><table className="table table-bordered border-dark align-middle mb-2" style={{ fontSize: '12px' }}>
-          <thead className="bg-light text-center">
-            <tr>
-              <th style={{ width: '6%' }}>Sr. No.</th>
-              <th>Particulars</th>
-              <th style={{ width: '15%' }}>Marks out of 10</th>
-              <th style={{ width: '35%' }}>Remarks/Suggestions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {CHECKLIST_ITEMS.map((item) => {
-              const dbItem = checklist.find((c) => c.itemIndex === item.index) || {};
-
-              return (
-                <tr key={item.index}>
-                  <td className="text-center fw-bold">{item.index}.</td>
-                  <td>
-                    <div className="fw-semibold">{item.name}</div>
+          {/* 19-Item Checklist Table */}
+          <table className="eval-formal-table mb-2">
+            <thead>
+              <tr>
+                <th className="text-center" style={{ width: '7%' }}>Sr. No.</th>
+                <th style={{ width: '44%' }}>Particulars</th>
+                <th className="text-center" style={{ width: '11%' }}>Max Marks</th>
+                <th className="text-center" style={{ width: '12%' }}>Marks Obtained</th>
+                <th style={{ width: '26%' }}>Remarks</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summary.rows.map((row) => (
+                <tr key={row.index}>
+                  <td className="text-center">{row.index}</td>
+                  <td>{row.name}</td>
+                  <td className="text-center">{row.maxScore}</td>
+                  <td className="text-center" style={{ fontWeight: row.score !== null ? 700 : 400 }}>
+                    {row.scoreDisplay}
                   </td>
-                  <td className="text-center fw-bold font-mono-ppsu">
-                    {dbItem.score !== undefined ? dbItem.score : '-'}
-                  </td>
-                  <td>{dbItem.remarks || '—'}</td>
+                  <td>{row.remarks}</td>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table></div>
+              ))}
+              <tr style={{ backgroundColor: '#f9fafb', fontWeight: 700 }}>
+                <td />
+                <td className="text-end">Total Marks</td>
+                <td className="text-center">{EVALUATION_MAX_TOTAL}</td>
+                <td className="text-center">{summary.totalDisplay}</td>
+                <td>
+                  {summary.isIncomplete
+                    ? `Draft (${summary.scoredCount}/${summary.totalItems} items marked)`
+                    : 'Evaluation Complete'}
+                </td>
+              </tr>
+            </tbody>
+          </table>
 
-        {/* Section 5: ERP Note */}
-        <p className="fw-bold small text-center mb-3">
-          **Note: All related relevant documents to be attached should be fetched from ERP.
-        </p>
+          <div style={{ fontSize: '11px', fontStyle: 'italic', marginBottom: '12px' }}>
+            * Note: All related relevant documents to be attached should be fetched from ERP.
+          </div>
 
-        {/* Section 4 & 11 & 12: Verification Details */}
-        <h6 className="fw-bold text-uppercase mb-2" style={{ fontSize: '13px' }}>Verification Details</h6>
-        <div className="report-table-scroll"><table className="table table-bordered border-dark align-middle mb-4" style={{ fontSize: '12px' }}>
-          <tbody>
-            <tr>
-              <td className="bg-light fw-bold" style={{ width: '30%' }}>Course Faculty Signature:</td>
-              <td style={{ width: '70%' }}>
-                {courseFile.facultySignatureUrl || courseFile.facultySignatureName ? (
-                  <div className="d-flex justify-content-between align-items-center">
-                    <span className="fw-bold text-primary font-mono-ppsu">
-                      ✍️ {courseFile.facultySignatureName || 'faculty_signature_scan.png'}
-                    </span>
-                    <span className="small text-muted">
-                      {courseFile.facultySignedAt ? new Date(courseFile.facultySignedAt).toLocaleString('en-IN') : 'Verified'}
-                    </span>
+          {/* Summary & Rating */}
+          <table className="eval-formal-table mb-3">
+            <tbody>
+              <tr>
+                <th style={{ width: '28%' }}>Total Marks Obtained</th>
+                <td style={{ width: '22%', fontWeight: 700 }}>
+                  {summary.totalDisplay} / {EVALUATION_MAX_TOTAL}
+                </td>
+                <th style={{ width: '24%' }}>Evaluation Status</th>
+                <td style={{ width: '26%', fontWeight: 700 }}>{summary.evaluationStatusLabel}</td>
+              </tr>
+              <tr>
+                <th>Quality of Course File (Rating)</th>
+                <td colSpan={3} style={{ fontWeight: 700 }}>
+                  {summary.finalRatingDisplay}
+                </td>
+              </tr>
+              {courseFile.coordinatorRemarks ? (
+                <tr>
+                  <th>Overall Evaluator Remarks</th>
+                  <td colSpan={3}>{courseFile.coordinatorRemarks}</td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+
+          {/* Quality Grade Guideline Table */}
+          <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '6px' }}>
+            Guidelines for Quality of Course File
+          </div>
+          <table className="eval-formal-table text-center mb-3">
+            <thead>
+              <tr>
+                <th className="text-center">Marks Range</th>
+                <th className="text-center">Quality of Course File</th>
+                <th className="text-center">Marks Range</th>
+                <th className="text-center">Quality of Course File</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{QUALITY_GRADE_GUIDELINES[0].range}</td>
+                <td>{QUALITY_GRADE_GUIDELINES[0].quality}</td>
+                <td>{QUALITY_GRADE_GUIDELINES[1].range}</td>
+                <td>{QUALITY_GRADE_GUIDELINES[1].quality}</td>
+              </tr>
+              <tr>
+                <td>{QUALITY_GRADE_GUIDELINES[2].range}</td>
+                <td>{QUALITY_GRADE_GUIDELINES[2].quality}</td>
+                <td>{QUALITY_GRADE_GUIDELINES[3].range}</td>
+                <td>{QUALITY_GRADE_GUIDELINES[3].quality}</td>
+              </tr>
+              <tr>
+                <td colSpan={2}>{QUALITY_GRADE_GUIDELINES[4].range}</td>
+                <td colSpan={2} style={{ fontWeight: 700 }}>{QUALITY_GRADE_GUIDELINES[4].quality}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          {/* Faculty and Evaluator Names, Signatures & Dates */}
+          <table className="eval-formal-table mb-0">
+            <thead>
+              <tr>
+                <th style={{ width: '50%' }}>Course Faculty Verification</th>
+                <th style={{ width: '50%' }}>Evaluator / Reviewer Verification</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style={{ verticalAlign: 'top' }}>
+                  <div style={{ marginBottom: '4px' }}>
+                    <strong>Name:</strong> {facultyName}
                   </div>
-                ) : (
-                  <span className="text-muted italic">Pending Signature</span>
-                )}
-              </td>
-            </tr>
-            <tr>
-              <td className="bg-light fw-bold">Reviewer Signature:</td>
-              <td>
-                {courseFile.reviewerSignatureUrl || courseFile.reviewerSignatureName ? (
-                  <div className="d-flex justify-content-between align-items-center">
-                    <span className="fw-bold text-success font-mono-ppsu">
-                      ✍️ {courseFile.reviewerSignatureName || 'reviewer_sig.png'}
-                    </span>
-                    <span className="small text-muted">
-                      {courseFile.reviewerSignedAt ? new Date(courseFile.reviewerSignedAt).toLocaleString('en-IN') : 'Verified'}
-                    </span>
+                  {isImageUrl(courseFile.facultySignatureUrl) && (
+                    <div style={{ margin: '4px 0' }}>
+                      <img
+                        src={courseFile.facultySignatureUrl}
+                        alt="Faculty Signature"
+                        style={{ maxHeight: '36px', maxWidth: '140px', objectFit: 'contain' }}
+                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                      />
+                    </div>
+                  )}
+                  <div style={{ marginBottom: '4px' }}>
+                    <strong>Signature:</strong>{' '}
+                    {courseFile.facultySignatureName || (courseFile.facultySignedAt ? 'Signed' : 'Pending')}
                   </div>
-                ) : (
-                  <span className="text-muted italic">Pending Reviewer Sign-off</span>
-                )}
-              </td>
-            </tr>
-            <tr>
-              <td className="bg-light fw-bold">Grade/Marks (out of 200):</td>
-              <td className="fw-bold font-mono-ppsu fs-6">{totalScore} / 200</td>
-            </tr>
-            <tr>
-              <td className="bg-light fw-bold">Quality of Course File:</td>
-              <td>
-                <span className="fw-bold badge border border-dark text-dark fs-6">
-                  {ratingLabel}
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table></div>
-
-        {/* Section 4: Guidelines Table */}
-        <h6 className="fw-bold text-uppercase mb-2" style={{ fontSize: '13px' }}>Guidelines for Quality of Course File</h6>
-        <div className="report-table-scroll"><table className="table table-bordered border-dark text-center align-middle mb-4" style={{ fontSize: '11px' }}>
-          <thead className="bg-light fw-bold">
-            <tr>
-              <th>Marks Range</th>
-              <th>Quality of Course File</th>
-              <th>Marks Range</th>
-              <th>Quality of Course File</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>Up to 100</td>
-              <td>Poor & Revise</td>
-              <td>101–125</td>
-              <td>Fair & Revise</td>
-            </tr>
-            <tr>
-              <td>126–150</td>
-              <td>Moderate & Update</td>
-              <td>151–175</td>
-              <td>Good</td>
-            </tr>
-            <tr>
-              <td colSpan={2}>&gt;175</td>
-              <td colSpan={2} className="fw-bold text-success">Excellent</td>
-            </tr>
-          </tbody>
-        </table></div>
-      </div>
+                  <div>
+                    <strong>Date:</strong> {formatDate(courseFile.facultySignedAt)}
+                  </div>
+                </td>
+                <td style={{ verticalAlign: 'top' }}>
+                  <div style={{ marginBottom: '4px' }}>
+                    <strong>Name:</strong> {evaluatorName}
+                  </div>
+                  {isImageUrl(courseFile.reviewerSignatureUrl) && (
+                    <div style={{ margin: '4px 0' }}>
+                      <img
+                        src={courseFile.reviewerSignatureUrl}
+                        alt="Evaluator Signature"
+                        style={{ maxHeight: '36px', maxWidth: '140px', objectFit: 'contain' }}
+                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                      />
+                    </div>
+                  )}
+                  <div style={{ marginBottom: '4px' }}>
+                    <strong>Signature:</strong>{' '}
+                    {courseFile.reviewerSignatureName || (courseFile.reviewerSignedAt ? 'Signed' : 'Pending')}
+                  </div>
+                  <div>
+                    <strong>Date:</strong> {formatDate(courseFile.reviewerSignedAt)}
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {/* CSS Styles for Print */}
       <style jsx global>{`
+        .eval-formal-table {
+          width: 100%;
+          border-collapse: collapse;
+          font-size: 12px;
+          color: #000000;
+          background: #ffffff;
+        }
+        .eval-formal-table th,
+        .eval-formal-table td {
+          border: 1px solid #000000;
+          padding: 6px 8px;
+          vertical-align: middle;
+        }
+        .eval-formal-table th {
+          background-color: #f3f4f6;
+          font-weight: 700;
+          text-align: left;
+        }
+        .eval-formal-table thead {
+          display: table-header-group;
+        }
+        .eval-formal-table tr {
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        @page {
+          size: A4 portrait;
+          margin: 12mm;
+        }
         @media print {
           .no-print {
             display: none !important;
           }
           body {
-            background: #fff !important;
+            background: #ffffff !important;
           }
           .print-container {
             width: 100% !important;
             max-width: none !important;
+            border: none !important;
             padding: 0 !important;
             margin: 0 !important;
-          }
-          table {
-            page-break-inside: auto;
-          }
-          tr {
-            page-break-inside: avoid;
-            page-break-after: auto;
           }
         }
       `}</style>

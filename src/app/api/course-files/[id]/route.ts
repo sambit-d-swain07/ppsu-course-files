@@ -23,6 +23,7 @@ import { noStoreJson } from '@/lib/api-response';
 import { stripBase64FromDocRecord } from '@/lib/strip-base64';
 import { getSubjectRoles, getBatchOwnerInfo, getLockBannerText, LAB_ITEMS, LAB_VISIBLE_ITEMS } from '@/lib/subject-access';
 import { COURSE_TEACHER_ITEM_INDICES } from '@/lib/course-progress';
+import { authorizeCourseFileReportAccess } from '@/lib/evaluation-sheet';
 
 export const dynamic = 'force-dynamic';
 
@@ -182,34 +183,9 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
     const faculty = courseFile.faculty;
     const subject = courseFile.subject;
     const labBatch = payload.role === 'FACULTY' ? getLabBatchForUser(subject, payload.userId) : null;
-    const isOwner = courseFile.facultyId === payload.userId;
-    const isCourseTeacher = subject?.courseTeacherId === payload.userId;
-    const isSubjectCoordinator = subject?.courseCoordinatorId === payload.userId;
-    const isAssignedEvaluator =
-      (subject?.evaluatorId && subject.evaluatorId === payload.userId) ||
-      (faculty?.assignedCoordinatorId && faculty.assignedCoordinatorId === payload.userId);
-    const isLabTeacher = Boolean(
-      subject && (
-        subject.labTeacherAId === payload.userId ||
-        subject.labTeacherBId === payload.userId ||
-        subject.labTeacherCId === payload.userId
-      )
-    );
-
-    const isReviewer =
-      payload.role === 'COORDINATOR' ||
-      payload.role === 'EVALUATOR' ||
-      payload.role === 'ADMIN' ||
-      isAssignedEvaluator ||
-      isSubjectCoordinator;
-
-    // Reviewer assignment guard & DRAFT submission gate
-    if (isReviewer && !isOwner && !isCourseTeacher) {
-      if (['DRAFT', 'NOT_SUBMITTED'].includes(courseFile.status) && payload.role !== 'ADMIN') {
-        return noStoreJson({ error: 'This course file is still in draft mode and has not been submitted by the Course Faculty for review yet.' }, { status: 403 });
-      }
-    } else if (payload.role === 'FACULTY' && !isOwner && !isCourseTeacher && !isSubjectCoordinator && !isAssignedEvaluator && !isLabTeacher) {
-      return noStoreJson({ error: 'Forbidden' }, { status: 403 });
+    const accessCheck = authorizeCourseFileReportAccess(courseFile, payload.userId, payload.role);
+    if (!accessCheck.allowed) {
+      return noStoreJson({ error: accessCheck.reason || 'Forbidden' }, { status: accessCheck.status });
     }
 
     const targetSubjectId = subject?.id || courseFile.subjectId;
@@ -326,6 +302,8 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
           : null,
         subject: subject ? {
           division: subject.division,
+          evaluator: subject.evaluator ? { name: subject.evaluator.name, designation: subject.evaluator.designation } : null,
+          courseCoordinator: subject.courseCoordinator ? { name: subject.courseCoordinator.name } : null,
           labTeacherAId: subject.labTeacherAId,
           labTeacherBId: subject.labTeacherBId,
           labTeacherCId: subject.labTeacherCId,
