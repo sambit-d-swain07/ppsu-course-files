@@ -24,16 +24,23 @@ export function validateFileSize(file: File): void {
   }
 }
 
+export interface UploadToBlobOptions {
+  onProgress?: (percentage: number) => void;
+}
+
+const MULTIPART_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4MB
+
 /**
  * Uploads a file directly to Vercel Blob and returns the public URL.
  *
  * 1. Checks 50MB limit client-side before starting.
  * 2. Requests a presigned PUT URL / client token from /api/upload-token.
- * 3. Streams bytes directly to Vercel Blob storage.
- * 4. Returns the resulting blob URL.
+ * 3. Streams bytes directly to Vercel Blob storage (uses multipart for >4MB).
+ * 4. Reports upload percentage via options.onProgress and returns the resulting blob URL.
  */
-export async function uploadToBlob(file: File): Promise<string> {
+export async function uploadToBlob(file: File, options?: UploadToBlobOptions): Promise<string> {
   validateFileSize(file);
+  options?.onProgress?.(0);
 
   try {
     // Primary: modern presigned upload (OIDC / BLOB_STORE_ID)
@@ -41,12 +48,19 @@ export async function uploadToBlob(file: File): Promise<string> {
       access: 'public',
       handleUploadUrl: '/api/upload-token',
       contentType: file.type || undefined,
+      multipart: file.size > MULTIPART_THRESHOLD_BYTES,
+      onUploadProgress: (evt) => {
+        if (options?.onProgress && typeof evt?.percentage === 'number') {
+          options.onProgress(Math.min(100, Math.max(0, Math.round(evt.percentage))));
+        }
+      },
     });
 
     if (!blob || !blob.url) {
       throw new Error('Upload failed — no URL returned from storage');
     }
 
+    options?.onProgress?.(100);
     return blob.url;
   } catch (err: any) {
     // If the error was masked by the Vercel Blob client SDK:
@@ -72,6 +86,42 @@ export async function uploadToBlob(file: File): Promise<string> {
     }
     throw err;
   }
+}
+
+/**
+ * Uploads multiple files directly to Vercel Blob in parallel with bounded concurrency (default max 3).
+ */
+export async function uploadManyToBlob(
+  files: File[],
+  onProgress?: (overallPercentage: number) => void,
+  concurrency = 3
+): Promise<string[]> {
+  if (!files.length) return [];
+  const perFilePct = new Array<number>(files.length).fill(0);
+  const results = new Array<string>(files.length);
+  let nextIdx = 0;
+
+  const reportOverall = () => {
+    if (!onProgress) return;
+    const sum = perFilePct.reduce((a, b) => a + b, 0);
+    onProgress(Math.round(sum / files.length));
+  };
+
+  const workers = Array.from({ length: Math.min(concurrency, files.length) }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= files.length) break;
+      results[idx] = await uploadToBlob(files[idx], {
+        onProgress: (pct) => {
+          perFilePct[idx] = pct;
+          reportOverall();
+        },
+      });
+    }
+  });
+
+  await Promise.all(workers);
+  return results;
 }
 
 /**

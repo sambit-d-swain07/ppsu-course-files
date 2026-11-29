@@ -5,7 +5,6 @@ import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
 import { Row, Col, ProgressBar, Spinner, Alert, Button, Form, Modal, Table, Card, Tabs, Tab, Badge } from 'react-bootstrap';
 import { SAMPLE_PDF_DATA_URL } from '@/lib/sample-pdf';
-import * as XLSX from 'xlsx';
 import { parseItem4StudentList } from '@/lib/student-parser';
 import { LAB_VISIBLE_ITEMS, LAB_EDITABLE_ITEMS } from '@/lib/subject-access';
 import { isChecklistItemComplete, SHARED_COORDINATOR_ITEMS } from '@/lib/course-progress';
@@ -79,9 +78,9 @@ function statusLabel(status: string) {
 }
 
 
-const uploadFileToServer = async (file: File): Promise<string> => {
+const uploadFileToServer = async (file: File, onProgress?: (pct: number) => void): Promise<string> => {
   validateFileSize(file);
-  return await uploadToBlob(file);
+  return await uploadToBlob(file, { onProgress });
 };
 
 
@@ -180,6 +179,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
   const [removingItem, setRemovingItem] = useState<number | string | null>(null);
   const [isUploadingOverlay, setIsUploadingOverlay] = useState(false);
   const [uploadOverlayMessage, setUploadOverlayMessage] = useState('Uploading...');
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [gradeSheetConvertLoading, setGradeSheetConvertLoading] = useState(false);
   const [gradeSheetExcelModal, setGradeSheetExcelModal] = useState<{ fileName: string; rows: string[][] } | null>(null);
 
@@ -546,6 +546,28 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     } finally {
       setLoading(false);
     }
+  };
+
+  // Reset upload progress whenever overlay closes
+  useEffect(() => {
+    if (!isUploadingOverlay) setUploadProgress(null);
+  }, [isUploadingOverlay]);
+
+  const patchChecklistItemState = (itemIndex: number, serverItem?: any, fallbackPatch?: Record<string, any>) => {
+    setChecklist((prev) => {
+      const idx = prev.findIndex((c: any) => c.itemIndex === itemIndex);
+      const existing = idx >= 0 ? prev[idx] : { itemIndex, status: 'EMPTY' };
+      const merged = {
+        ...existing,
+        ...(fallbackPatch || {}),
+        ...(serverItem && typeof serverItem === 'object' ? serverItem : {}),
+        itemIndex,
+      };
+      const next = idx >= 0 ? prev.map((c: any) => (c.itemIndex === itemIndex ? merged : c)) : [...prev, merged];
+      const completed = next.filter((cli: any) => isChecklistItemComplete(cli, courseFile)).length;
+      setCourseFile((cf: any) => (cf ? { ...cf, progress: completed } : cf));
+      return next;
+    });
   };
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1783,7 +1805,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     setIsUploadingOverlay(true);
     setUploadOverlayMessage(`Uploading Item #${itemIndex} (${selectedFile.name})...`);
     try {
-      const dataUrl = await uploadFileToServer(selectedFile);
+      const dataUrl = await uploadFileToServer(selectedFile, setUploadProgress);
       let studentListJson: string | undefined;
       if (itemIndex === 4 && (/\.(csv|txt)$/i.test(selectedFile.name) || selectedFile.type === 'text/csv' || selectedFile.type === 'text/plain')) {
         const text = await selectedFile.text();
@@ -1839,11 +1861,15 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       if (!res.ok) {
         throw new Error('Upload failed');
       }
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(itemIndex, json.checklistItem, {
+        status: 'UPLOADED',
+        fileName: selectedFile.name,
+        fileUrl: dataUrl,
+        ...(studentListJson ? { subItemsJson: studentListJson } : {}),
+      });
 
       setActionSuccess(`Item #${itemIndex} (${selectedFile.name}) uploaded successfully.`);
-      if (itemIndex === 4) {
-        await fetchData(false);
-      }
     } catch (err: any) {
       setActionError(err.message);
     } finally {
@@ -1864,8 +1890,14 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         body: JSON.stringify({ itemIndex, status: 'EMPTY', fileName: null, fileUrl: null, subItemsJson: null })
       });
       if (!res.ok) throw new Error('Removal failed');
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(itemIndex, json.checklistItem, {
+        status: 'EMPTY',
+        fileName: null,
+        fileUrl: null,
+        subItemsJson: null,
+      });
       setActionSuccess(`Item #${itemIndex} cleared.`);
-      await fetchData();
     } catch (err: any) {
       setActionError(err.message);
     } finally {
@@ -1974,7 +2006,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       setIsUploadingOverlay(true);
       setUploadOverlayMessage(`Uploading ${file.name}...`);
       try {
-        const dataUrl = await uploadFileToServer(file);
+        const dataUrl = await uploadFileToServer(file, setUploadProgress);
         subs[subKey] = {
           fileName: file.name,
           fileUrl: dataUrl,
@@ -2037,7 +2069,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       setIsUploadingOverlay(true);
       setUploadOverlayMessage(`Uploading ${file.name}...`);
       try {
-        const dataUrl = await uploadFileToServer(file);
+        const dataUrl = await uploadFileToServer(file, setUploadProgress);
         subs[subKey] = {
           fileName: file.name,
           fileUrl: dataUrl,
@@ -2096,7 +2128,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       setIsUploadingOverlay(true);
       setUploadOverlayMessage(`Uploading ${file.name}...`);
       try {
-        const dataUrl = await uploadFileToServer(file);
+        const dataUrl = await uploadFileToServer(file, setUploadProgress);
         subs[subKey] = {
           fileName: file.name,
           fileUrl: dataUrl,
@@ -2202,7 +2234,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     setIsUploadingOverlay(true);
     setUploadOverlayMessage(`Uploading ${file.name}...`);
     try {
-      const dataUrl = await uploadFileToServer(file);
+      const dataUrl = await uploadFileToServer(file, setUploadProgress);
       target.fileName = file.name;
       target.fileUrl = dataUrl;
       subs.assignments = list;
@@ -2369,7 +2401,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         });
       }
 
-      const dataUrl = await uploadFileToServer(item19DocFile);
+      const dataUrl = await uploadFileToServer(item19DocFile, setUploadProgress);
       const newDoc = {
         id: `doc-${Date.now()}`,
         name: item19DocName.trim(),
@@ -2397,11 +2429,17 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || 'Failed to save document');
       }
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(19, json.checklistItem, {
+        status: 'UPLOADED',
+        fileName: docs[0].fileName,
+        fileUrl: docs[0].fileUrl,
+        subItemsJson: JSON.stringify(subs),
+      });
       setActionSuccess(`Document "${newDoc.name}" added to Lecture Notes.`);
       setItem19ModalOpen(false);
       setItem19DocName('');
       setItem19DocFile(null);
-      await fetchData();
     } catch (err: any) {
       setActionError(err.message || 'Failed to add document');
     } finally {
@@ -2449,8 +2487,14 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || 'Failed to remove document');
       }
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(19, json.checklistItem, {
+        status: updatedDocs.length > 0 ? 'UPLOADED' : 'EMPTY',
+        fileName: updatedDocs.length > 0 ? updatedDocs[0].fileName : null,
+        fileUrl: updatedDocs.length > 0 ? updatedDocs[0].fileUrl : null,
+        subItemsJson: JSON.stringify(subs),
+      });
       setActionSuccess('Document removed from Lecture Notes.');
-      await fetchData();
     } catch (err: any) {
       setActionError(err.message || 'Failed to remove document');
     } finally {
@@ -2485,7 +2529,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     setIsUploadingOverlay(true);
     setUploadOverlayMessage(`Uploading ${file.name}...`);
     try {
-      const dataUrl = await uploadFileToServer(file);
+      const dataUrl = await uploadFileToServer(file, setUploadProgress);
       const updatedDocs = docs.map((d: any) => {
         if (d.id === docId) {
           return {
@@ -2516,8 +2560,14 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || 'Failed to replace document');
       }
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(19, json.checklistItem, {
+        status: 'UPLOADED',
+        fileName: updatedDocs[0].fileName,
+        fileUrl: updatedDocs[0].fileUrl,
+        subItemsJson: JSON.stringify(subs),
+      });
       setActionSuccess('Document replaced successfully.');
-      fetchData();
     } catch (err: any) {
       setActionError(err.message || 'Replace failed');
     } finally {
@@ -2571,8 +2621,12 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || 'Failed to save Item 15');
       }
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(15, json.checklistItem, {
+        status: isAllThreeUploaded ? 'UPLOADED' : 'EMPTY',
+        subItemsJson: JSON.stringify(subs),
+      });
       setActionSuccess('University Exam sub-document updated.');
-      fetchData();
     } catch (err: any) {
       setActionError(err.message || 'Save failed');
     } finally {
@@ -2627,11 +2681,12 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       const subs: any = { ...(getSubItems(15) || { questionPaper: null, gradeSheet: null, resultAnalysis: null }) };
 
       // 1. Store the original file as gradeSheet (existing upload slot)
-      const originalFileUrl = await uploadToBlob(file);
+      const originalFileUrl = await uploadToBlob(file, { onProgress: setUploadProgress });
       subs.gradeSheet = { fileName: file.name, fileUrl: originalFileUrl, uploadDate: new Date().toISOString().split('T')[0] };
 
-      // 2. Convert to Excel using SheetJS
-      let workbook: XLSX.WorkBook;
+      // 2. Convert to Excel using SheetJS (dynamically loaded on demand)
+      const XLSX = await import('xlsx');
+      let workbook: any;
       const isCsv = /\.(csv|txt)$/i.test(file.name) || file.type === 'text/csv' || file.type === 'text/plain';
 
       if (isCsv) {
@@ -2740,8 +2795,9 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         }),
       });
       if (!res.ok) throw new Error(`Save failed: ${res.status}`);
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(15, json.checklistItem, { status: isAllThreeUploaded ? 'UPLOADED' : 'EMPTY', subItemsJson: JSON.stringify(subs) });
       setActionSuccess(isCsv ? `Grade sheet converted to Excel: ${excelFileName}` : `Excel template generated: ${excelFileName} — please fill in the grade data.`);
-      fetchData();
     } catch (err: any) {
       setActionError(err.message || 'Conversion failed');
     } finally {
@@ -2763,15 +2819,25 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         body: JSON.stringify({ itemIndex: 15, status: isAllThreeUploaded ? 'UPLOADED' : 'EMPTY', fileName: 'university_exam_package.pdf', subItemsJson: JSON.stringify(subs) }),
       });
       if (!res.ok) throw new Error(`Save failed: ${res.status}`);
-      fetchData();
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(15, json.checklistItem, { status: isAllThreeUploaded ? 'UPLOADED' : 'EMPTY', subItemsJson: JSON.stringify(subs) });
     } catch (err: any) { setActionError(err.message); }
     finally { setRemovingItem(null); }
   };
 
-  const openExcelPreviewModal = (excelData: { fileName: string; fileUrl: string }) => {
+  const openExcelPreviewModal = async (excelData: { fileName: string; fileUrl: string }) => {
     try {
-      const b64 = excelData.fileUrl.split(';base64,')[1];
-      const wb = XLSX.read(b64, { type: 'base64' });
+      const XLSX = await import('xlsx');
+      let wb: any;
+      if (excelData.fileUrl.startsWith('data:')) {
+        const b64 = excelData.fileUrl.split(';base64,')[1];
+        wb = XLSX.read(b64, { type: 'base64' });
+      } else {
+        const res = await fetch(getDisplayFileUrl(excelData.fileUrl));
+        if (!res.ok) throw new Error('Failed to fetch Excel file');
+        const buf = await res.arrayBuffer();
+        wb = XLSX.read(buf, { type: 'array' });
+      }
       const ws = wb.Sheets[wb.SheetNames[0]];
       const rows: string[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as string[][];
       setGradeSheetExcelModal({ fileName: excelData.fileName, rows });
@@ -2887,8 +2953,12 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         })
       });
       if (!res.ok) throw new Error(`Save failed: ${res.status}`);
+      const json = await res.json().catch(() => ({}));
+      patchChecklistItemState(8, json.checklistItem, {
+        status: hasAnyBatchData ? 'UPLOADED' : 'EMPTY',
+        subItemsJson: JSON.stringify(subs),
+      });
       setActionSuccess(`File updated for ${batch.name}.`);
-      fetchData();
     } catch (err: any) {
       setActionError(err.message);
     } finally {
@@ -3092,7 +3162,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
 
   return (
     <div>
-      <UploadLoadingOverlay isUploading={isUploadingOverlay} message={uploadOverlayMessage} />
+      <UploadLoadingOverlay isUploading={isUploadingOverlay} message={uploadOverlayMessage} progress={uploadProgress} />
       {/* Top Header Bar */}
       <div className="d-flex align-items-center justify-content-between mb-4 flex-wrap gap-2">
         <button

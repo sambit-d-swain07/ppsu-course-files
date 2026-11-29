@@ -7,12 +7,14 @@ interface UploadLoadingOverlayProps {
   isUploading: boolean;
   message?: string;
   subMessage?: string;
+  progress?: number | null;
 }
 
 export default function UploadLoadingOverlay({
   isUploading,
   message = 'Uploading...',
   subMessage = 'Please wait while your document is being uploaded and saved.',
+  progress = null,
 }: UploadLoadingOverlayProps) {
   // Safe cleanup: When an upload concludes, after any modal transition has settled (400ms),
   // verify whether any active modal is still displayed. If none is displayed, ensure
@@ -116,6 +118,23 @@ export default function UploadLoadingOverlay({
         >
           {subMessage}
         </p>
+        {typeof progress === 'number' && (
+          <div style={{ width: '100%', marginTop: '16px' }}>
+            <div className="progress" style={{ height: '8px', borderRadius: '999px' }}>
+              <div
+                className="progress-bar progress-bar-striped progress-bar-animated"
+                role="progressbar"
+                style={{ width: `${Math.min(100, Math.max(0, progress))}%`, backgroundColor: '#1E3A8A' }}
+                aria-valuenow={progress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              />
+            </div>
+            <div className="small fw-semibold text-primary mt-1" style={{ fontSize: '0.78rem' }}>
+              {progress}% uploaded
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
