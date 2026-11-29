@@ -20,6 +20,7 @@ import {
 } from '@/lib/mock-data';
 import { verifyToken } from '@/lib/jwt';
 import { noStoreJson } from '@/lib/api-response';
+import { stripBase64FromDocRecord } from '@/lib/strip-base64';
 import { getSubjectRoles, getBatchOwnerInfo, getLockBannerText, LAB_ITEMS, LAB_VISIBLE_ITEMS } from '@/lib/subject-access';
 import { COURSE_TEACHER_ITEM_INDICES } from '@/lib/course-progress';
 
@@ -362,7 +363,15 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
           };
         })()
       },
-      checklistItems: checklist.sort((a, b) => a.itemIndex - b.itemIndex)
+      checklistItems: checklist
+        .sort((a, b) => a.itemIndex - b.itemIndex)
+        .map((item) =>
+          stripBase64FromDocRecord(item, {
+            cf: courseFile.id,
+            item: item.itemIndex,
+            ...(labBatch ? { batch: labBatch } : {}),
+          })
+        )
     });
   } catch (error: any) {
     return noStoreJson({ error: error.message || 'Internal Server Error' }, { status: 500 });

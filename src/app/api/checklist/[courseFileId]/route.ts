@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { updateChecklistItem, updateChecklistItemsBatch, getCourseFileById, getSubjectForCourseFile, getLabBatchForUser, getLabSubmission, upsertLabSubmission } from '@/lib/mock-data';
+import { prisma, updateChecklistItem, updateChecklistItemsBatch, getCourseFileById, getSubjectForCourseFile, getLabBatchForUser, getLabSubmission, upsertLabSubmission } from '@/lib/mock-data';
 import { verifyToken } from '@/lib/jwt';
 import { noStoreJson } from '@/lib/api-response';
 import { getSubjectRoles, canUserEditItem, canUserEditBatchData, getBatchOwnerInfo, LAB_ITEMS } from '@/lib/subject-access';
+import { INLINE_FILE_PREFIX, isStrippedInlineUrl, restoreStrippedBase64Updates, stripBase64FromDocRecord } from '@/lib/strip-base64';
 
 export const dynamic = 'force-dynamic';
 
@@ -132,13 +133,38 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
         }
       }
       if (taggedSubItems !== undefined) updates.subItemsJson = taggedSubItems;
-      const submission = await upsertLabSubmission(courseFileId, payload.userId, primaryBatch, numItem, updates);
-      return noStoreJson({ success: true, batch: primaryBatch, checklistItem: submission });
+      const needsRestore =
+        isStrippedInlineUrl(updates.fileUrl) ||
+        (typeof updates.subItemsJson === 'string' && updates.subItemsJson.includes(INLINE_FILE_PREFIX));
+      const safeUpdates = needsRestore
+        ? restoreStrippedBase64Updates(updates, await getLabSubmission(courseFileId, primaryBatch, numItem))
+        : updates;
+      const submission = await upsertLabSubmission(courseFileId, payload.userId, primaryBatch, numItem, safeUpdates);
+      return noStoreJson({
+        success: true,
+        batch: primaryBatch,
+        checklistItem: stripBase64FromDocRecord(submission, { cf: courseFileId, item: numItem, batch: primaryBatch }),
+      });
     }
 
-    const item = await updateChecklistItem(courseFileId, itemIndex, updates);
+    const needsRestore =
+      isStrippedInlineUrl(updates.fileUrl) ||
+      (typeof updates.subItemsJson === 'string' && updates.subItemsJson.includes(INLINE_FILE_PREFIX));
+    const safeUpdates = needsRestore
+      ? restoreStrippedBase64Updates(
+          updates,
+          await prisma.checklistItem.findUnique({
+            where: { courseFileId_itemIndex: { courseFileId, itemIndex: numItem } },
+            select: { fileUrl: true, subItemsJson: true },
+          })
+        )
+      : updates;
+    const item = await updateChecklistItem(courseFileId, itemIndex, safeUpdates);
 
-    return noStoreJson({ success: true, checklistItem: item });
+    return noStoreJson({
+      success: true,
+      checklistItem: stripBase64FromDocRecord(item, { cf: courseFileId, item: numItem }),
+    });
   } catch (error: any) {
     return noStoreJson({ error: error.message || 'Internal Server Error' }, { status: 500 });
   }

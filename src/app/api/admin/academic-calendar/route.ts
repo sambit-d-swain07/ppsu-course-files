@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma, normalizeSchoolCode, normalizeSemesterKey } from '@/lib/mock-data';
 import { verifyToken } from '@/lib/jwt';
 import { noStoreJson } from '@/lib/api-response';
+import { stripBase64FromDocRecord, restoreStrippedBase64Updates } from '@/lib/strip-base64';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +20,10 @@ export async function GET(req: NextRequest) {
     const docs = await prisma.schoolSharedDocument.findMany({
       where: { itemIndex: 5 }
     });
-    return noStoreJson({ publishedCalendars: docs });
+    const stripped = docs.map((d) =>
+      stripBase64FromDocRecord(d, { school: d.school, item: 5 })
+    );
+    return noStoreJson({ publishedCalendars: stripped });
   } catch (error: any) {
     return noStoreJson({ error: error.message || 'Failed to fetch academic calendars' }, { status: 500 });
   }
@@ -98,29 +102,38 @@ export async function POST(req: NextRequest) {
 
     const subItemsJson = JSON.stringify(existingJson);
     const primaryFile = commonFile || Object.values(semPayloadMap)[0];
+    const safeSavePayload = restoreStrippedBase64Updates(
+      {
+        status: 'UPLOADED',
+        fileName: primaryFile?.fileName || 'Academic_Calendar.pdf',
+        fileUrl: primaryFile?.fileUrl || null,
+        subItemsJson,
+      },
+      existingDoc
+    );
 
     const result = await prisma.schoolSharedDocument.upsert({
       where: { school_itemIndex: { school: normSchool, itemIndex: 5 } },
       create: {
         school: normSchool,
         itemIndex: 5,
-        status: 'UPLOADED',
-        fileName: primaryFile?.fileName || 'Academic_Calendar.pdf',
-        fileUrl: primaryFile?.fileUrl || null,
-        subItemsJson
+        status: safeSavePayload.status,
+        fileName: safeSavePayload.fileName,
+        fileUrl: safeSavePayload.fileUrl ?? null,
+        subItemsJson: safeSavePayload.subItemsJson ?? null,
       },
       update: {
-        status: 'UPLOADED',
-        fileName: primaryFile?.fileName || 'Academic_Calendar.pdf',
-        fileUrl: primaryFile?.fileUrl || null,
-        subItemsJson
-      }
+        status: safeSavePayload.status,
+        fileName: safeSavePayload.fileName,
+        fileUrl: safeSavePayload.fileUrl ?? null,
+        subItemsJson: safeSavePayload.subItemsJson ?? null,
+      },
     });
 
     return noStoreJson({
       success: true,
       message: `Academic Calendar published for ${normSchool} (${termType}).`,
-      publishedCalendar: result
+      publishedCalendar: stripBase64FromDocRecord(result, { school: normSchool, item: 5 }),
     });
   } catch (error: any) {
     return noStoreJson({ error: error.message || 'Failed to publish academic calendar' }, { status: 500 });
