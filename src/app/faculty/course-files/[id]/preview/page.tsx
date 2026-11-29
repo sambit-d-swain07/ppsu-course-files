@@ -213,6 +213,66 @@ function loadPdfJs(): Promise<any> {
   return pdfjsPromise;
 }
 
+// Limit concurrent file fetches on the preview page to 3 at a time
+// so we do not overwhelm the database connection pool on large course files.
+const MAX_PREVIEW_CONCURRENT_FETCHES = 3;
+let activePreviewFetches = 0;
+const previewFetchQueue: Array<() => void> = [];
+
+function runWithPreviewConcurrency<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activePreviewFetches++;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          activePreviewFetches--;
+          const next = previewFetchQueue.shift();
+          if (next) next();
+        });
+    };
+    if (activePreviewFetches < MAX_PREVIEW_CONCURRENT_FETCHES) {
+      start();
+    } else {
+      previewFetchQueue.push(start);
+    }
+  });
+}
+
+async function fetchPreviewFileWithRetry(
+  url: string,
+  maxRetries = 2
+): Promise<
+  | { ok: true; buffer: ArrayBuffer; contentType: string }
+  | { ok: false; kind: 'file-not-found' | 'access-denied' | 'temporary-error'; status?: number }
+> {
+  return runWithPreviewConcurrency(async () => {
+    let lastStatus: number | undefined;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const res = await fetch(url, { credentials: 'include' });
+        lastStatus = res.status;
+        if (res.ok) {
+          const buffer = await res.arrayBuffer();
+          return { ok: true, buffer, contentType: res.headers.get('content-type') || '' };
+        }
+        if (res.status === 404 || res.status === 410) {
+          return { ok: false, kind: 'file-not-found', status: res.status };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, kind: 'access-denied', status: res.status };
+        }
+      } catch {
+        // Transient network error -> retry
+      }
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      }
+    }
+    return { ok: false, kind: 'temporary-error', status: lastStatus };
+  });
+}
+
 /**
  * Extracts each page of an uploaded PDF and renders each page
  * as its own clean, full-bleed standalone A4 page.
@@ -221,6 +281,7 @@ function PdfPagesViewer({ url, name }: { url: string; name?: string }) {
   const [pages, setPages] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | false>(false);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -247,20 +308,12 @@ function PdfPagesViewer({ url, name }: { url: string; name?: string }) {
             }
             pdfParam = { data: bytes };
           } else if (!fetchTarget.startsWith('blob:')) {
-            try {
-              const res = await fetch(fetchTarget, { credentials: 'include' });
-              if (!res.ok) {
-                // File not found or access denied
-                if (active) { setError('file-not-found'); setLoading(false); }
-                return;
-              }
-              const arrayBuf = await res.arrayBuffer();
-              pdfParam = { data: new Uint8Array(arrayBuf) };
-            } catch (e) {
-              console.warn('Fetch failed for PDF URL:', e);
-              if (active) { setError('fetch-failed'); setLoading(false); }
+            const fetched = await fetchPreviewFileWithRetry(fetchTarget);
+            if (!fetched.ok) {
+              if (active) { setError(fetched.kind); setLoading(false); }
               return;
             }
+            pdfParam = { data: new Uint8Array(fetched.buffer) };
           }
         }
 
@@ -306,7 +359,7 @@ function PdfPagesViewer({ url, name }: { url: string; name?: string }) {
     }
     run();
     return () => { active = false; };
-  }, [url]);
+  }, [url, retryTick]);
 
   if (loading) return (
     <div className="preview-page" style={{ ...PAGE, minHeight: '350px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
@@ -318,11 +371,34 @@ function PdfPagesViewer({ url, name }: { url: string; name?: string }) {
   if (error === 'file-not-found') return (
     <div className="preview-page" style={{ ...PAGE, minHeight: '400px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
       <div style={{ fontSize: '48px', marginBottom: '16px' }}>⚠️</div>
-      <div style={{ fontWeight: 'bold', fontSize: '16px', marginBottom: '8px', color: '#b91c1c' }}>File Not Available</div>
+      <div style={{ fontWeight: 'bold', fontSize: '16px', marginBottom: '8px', color: '#b91c1c' }}>File Removed or Missing</div>
       <div style={{ fontSize: '13px', color: '#64748b', maxWidth: '380px', lineHeight: 1.6 }}>
-        <strong>{name || 'This file'}</strong> was uploaded but could not be retrieved from the server.<br />
-        This can happen if the file was removed from storage. Please re-upload the file from the Course File checklist.
+        <strong>{name || 'This file'}</strong> was removed or could not be found in storage.<br />
+        Please re-upload the file from the Course File checklist.
       </div>
+    </div>
+  );
+
+  if (error === 'access-denied') return (
+    <div className="preview-page" style={{ ...PAGE, minHeight: '400px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+      <div style={{ fontSize: '48px', marginBottom: '16px' }}>🔒</div>
+      <div style={{ fontWeight: 'bold', fontSize: '16px', marginBottom: '8px', color: '#b91c1c' }}>Access Denied</div>
+      <div style={{ fontSize: '13px', color: '#64748b', maxWidth: '380px', lineHeight: 1.6 }}>
+        You do not have permission to view <strong>{name || 'this file'}</strong>.
+      </div>
+    </div>
+  );
+
+  if (error === 'temporary-error') return (
+    <div className="preview-page" style={{ ...PAGE, minHeight: '400px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+      <div style={{ fontSize: '48px', marginBottom: '16px' }}>⏳</div>
+      <div style={{ fontWeight: 'bold', fontSize: '16px', marginBottom: '8px', color: '#b45309' }}>Temporary Load Error</div>
+      <div style={{ fontSize: '13px', color: '#64748b', maxWidth: '380px', lineHeight: 1.6, marginBottom: '14px' }}>
+        <strong>{name || 'This file'}</strong> timed out or failed to load temporarily.
+      </div>
+      <Button size="sm" variant="outline-primary" onClick={() => setRetryTick((t) => t + 1)}>
+        Retry Loading File
+      </Button>
     </div>
   );
 
@@ -351,6 +427,70 @@ function PdfPagesViewer({ url, name }: { url: string; name?: string }) {
   );
 }
 
+function ImagePreviewPage({ url, name }: { url: string; name?: string }) {
+  const [imgSrc, setImgSrc] = useState<string | null>(url.startsWith('data:') || url.startsWith('blob:') ? url : null);
+  const [error, setError] = useState<string | false>(false);
+  const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    if (url.startsWith('data:') || url.startsWith('blob:')) {
+      setImgSrc(url);
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    const target = toProxiedUrl(url.startsWith('file_') ? `/api/upload/${url}` : url) || url;
+
+    (async () => {
+      setError(false);
+      const res = await fetchPreviewFileWithRetry(target);
+      if (!active) return;
+      if (!res.ok) {
+        setError(res.kind);
+        return;
+      }
+      objectUrl = URL.createObjectURL(new Blob([res.buffer], { type: res.contentType || 'image/png' }));
+      setImgSrc(objectUrl);
+    })();
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, retryTick]);
+
+  if (error === 'file-not-found') {
+    return (
+      <div className="preview-page" style={{ ...PAGE, minHeight: '350px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+        <div style={{ fontWeight: 'bold', color: '#b91c1c' }}>File Removed or Missing</div>
+        <div className="small text-muted mt-1">{name || 'Image'} could not be found in storage.</div>
+      </div>
+    );
+  }
+  if (error === 'temporary-error') {
+    return (
+      <div className="preview-page" style={{ ...PAGE, minHeight: '350px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+        <div style={{ fontWeight: 'bold', color: '#b45309', marginBottom: 8 }}>Temporary Load Error</div>
+        <Button size="sm" variant="outline-primary" onClick={() => setRetryTick((t) => t + 1)}>Retry</Button>
+      </div>
+    );
+  }
+  if (!imgSrc) {
+    return (
+      <div className="preview-page" style={{ ...PAGE, minHeight: '350px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+        <Spinner animation="border" size="sm" variant="secondary" className="mb-2" />
+        <span style={{ fontSize: '13px', color: '#64748b' }}>Loading {name || 'image'}…</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="preview-page raw-page" style={{ ...RAW_PAGE, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '1050px' }}>
+      <img src={imgSrc} alt={name || 'Uploaded Image'} style={{ maxWidth: '100%', maxHeight: '1000px', objectFit: 'contain', display: 'block' }} />
+    </div>
+  );
+}
+
 function FileEmbed({ url, name }: { url: string; name?: string }) {
   if (!url) return null;
   const fileNameOrUrl = (name || url).toLowerCase();
@@ -371,11 +511,7 @@ function FileEmbed({ url, name }: { url: string; name?: string }) {
   );
 
   if (isImg) {
-    return (
-      <div className="preview-page raw-page" style={{ ...RAW_PAGE, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '1050px' }}>
-        <img src={toProxiedUrl(url) || url} alt={name || 'Uploaded Image'} style={{ maxWidth: '100%', maxHeight: '1000px', objectFit: 'contain', display: 'block' }} />
-      </div>
-    );
+    return <ImagePreviewPage url={url} name={name} />;
   }
 
   if (isCsvOrTxt) {

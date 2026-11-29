@@ -143,77 +143,153 @@ export async function authorizeFileAccess(
     labTeacherCId: true,
   } as const;
 
-  const [
-    checklistMatches,
-    labMatches,
-    subjectSharedMatches,
-    schoolSharedMatches,
-    courseFileMatches,
-  ] = await Promise.all([
-    prisma.checklistItem.findMany({
-      where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
-      select: {
-        itemIndex: true,
-        courseFile: {
-          select: {
-            facultyId: true,
-            faculty: { select: { assignedCoordinatorId: true } },
-            subject: { select: subjectSelect },
-          },
-        },
-      },
-    }),
-    prisma.labChecklistSubmission.findMany({
-      where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
-      select: {
-        itemIndex: true,
-        batch: true,
-        facultyId: true,
-        courseFile: {
-          select: {
-            facultyId: true,
-            faculty: { select: { assignedCoordinatorId: true } },
-            subject: { select: subjectSelect },
-          },
-        },
-      },
-    }),
-    prisma.subjectSharedDocument.findMany({
-      where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
-      select: {
-        itemIndex: true,
-        subject: { select: subjectSelect },
-      },
-    }),
-    prisma.schoolSharedDocument.findMany({
-      where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
-      select: { id: true, school: true, itemIndex: true },
-    }),
-    prisma.courseFile.findMany({
-      where: {
-        OR: searchTokens.flatMap((t) => [
-          { facultySignatureUrl: t },
-          { reviewerSignatureUrl: t },
-          { generatedReportPath: t },
-        ]),
-      },
-      select: {
-        facultyId: true,
-        faculty: { select: { assignedCoordinatorId: true } },
-        subject: { select: subjectSelect },
-      },
-    }),
-  ]);
+  // Run short-circuiting sequential lookups instead of 5 parallel queries per file request
+  // to avoid exhausting small Postgres connection pools when previewing many files.
+  let anyOwnerFound = false;
 
-  const totalMatches =
-    checklistMatches.length +
-    labMatches.length +
-    subjectSharedMatches.length +
-    schoolSharedMatches.length +
-    courseFileMatches.length;
+  const checklistMatches = await prisma.checklistItem.findMany({
+    where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
+    select: {
+      itemIndex: true,
+      courseFile: {
+        select: {
+          facultyId: true,
+          faculty: { select: { assignedCoordinatorId: true } },
+          subject: { select: subjectSelect },
+        },
+      },
+    },
+  });
+  if (checklistMatches.length > 0) {
+    anyOwnerFound = true;
+    for (const item of checklistMatches) {
+      if (
+        canAccessSubjectAsAssignedUser(
+          user.userId,
+          item.courseFile?.subject,
+          item.courseFile?.faculty,
+          item.courseFile?.facultyId,
+          { itemIndex: item.itemIndex }
+        )
+      ) {
+        return { allowed: true };
+      }
+    }
+  }
+
+  const schoolSharedMatches = await prisma.schoolSharedDocument.findFirst({
+    where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
+    select: { id: true },
+  });
+  if (schoolSharedMatches) {
+    return { allowed: true };
+  }
+
+  const labMatches = await prisma.labChecklistSubmission.findMany({
+    where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
+    select: {
+      itemIndex: true,
+      batch: true,
+      facultyId: true,
+      courseFile: {
+        select: {
+          facultyId: true,
+          faculty: { select: { assignedCoordinatorId: true } },
+          subject: { select: subjectSelect },
+        },
+      },
+    },
+  });
+  if (labMatches.length > 0) {
+    anyOwnerFound = true;
+    for (const sub of labMatches) {
+      if (
+        sub.facultyId === user.userId ||
+        canAccessSubjectAsAssignedUser(
+          user.userId,
+          sub.courseFile?.subject,
+          sub.courseFile?.faculty,
+          sub.courseFile?.facultyId,
+          { itemIndex: sub.itemIndex, batch: sub.batch }
+        )
+      ) {
+        return { allowed: true };
+      }
+    }
+  }
+
+  const subjectSharedMatches = await prisma.subjectSharedDocument.findMany({
+    where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
+    select: {
+      itemIndex: true,
+      subject: { select: subjectSelect },
+    },
+  });
+  if (subjectSharedMatches.length > 0) {
+    anyOwnerFound = true;
+    for (const sDoc of subjectSharedMatches) {
+      if (!sDoc.subject) continue;
+      if (
+        canAccessSubjectAsAssignedUser(user.userId, sDoc.subject, null, null, {
+          itemIndex: sDoc.itemIndex,
+          isSharedDoc: true,
+        })
+      ) {
+        return { allowed: true };
+      }
+      const siblingSubjects = await prisma.subject.findMany({
+        where: {
+          subjectCode: sDoc.subject.subjectCode,
+          academicYear: sDoc.subject.academicYear,
+          semester: sDoc.subject.semester,
+        },
+        select: subjectSelect,
+      });
+      for (const sib of siblingSubjects) {
+        if (
+          canAccessSubjectAsAssignedUser(user.userId, sib, null, null, {
+            itemIndex: sDoc.itemIndex,
+            isSharedDoc: true,
+          })
+        ) {
+          return { allowed: true };
+        }
+      }
+    }
+  }
+
+  const courseFileMatches = await prisma.courseFile.findMany({
+    where: {
+      OR: searchTokens.flatMap((t) => [
+        { facultySignatureUrl: t },
+        { reviewerSignatureUrl: t },
+        { generatedReportPath: t },
+      ]),
+    },
+    select: {
+      facultyId: true,
+      faculty: { select: { assignedCoordinatorId: true } },
+      subject: { select: subjectSelect },
+    },
+  });
+  if (courseFileMatches.length > 0) {
+    anyOwnerFound = true;
+    for (const cf of courseFileMatches) {
+      if (
+        canAccessSubjectAsAssignedUser(
+          user.userId,
+          cf.subject,
+          cf.faculty,
+          cf.facultyId
+        )
+      ) {
+        return { allowed: true };
+      }
+    }
+  }
 
   // No DB owner yet -> allow only if user holds a valid pending-upload receipt for this blob
-  if (totalMatches === 0) {
+  if (!anyOwnerFound) {
     if (
       targetUrlOrId.startsWith('https://') &&
       (await verifyPendingUploadCookie(pendingUploadToken, user.userId, targetUrlOrId))
@@ -221,84 +297,6 @@ export async function authorizeFileAccess(
       return { allowed: true };
     }
     return { allowed: false, reason: 'No database owner found for this file' };
-  }
-
-  // School shared documents (Item 1 Vision/Mission & Item 5 Academic Calendar) are accessible to all authenticated university staff
-  if (schoolSharedMatches.length > 0) {
-    return { allowed: true };
-  }
-
-  for (const cf of courseFileMatches) {
-    if (
-      canAccessSubjectAsAssignedUser(
-        user.userId,
-        cf.subject,
-        cf.faculty,
-        cf.facultyId
-      )
-    ) {
-      return { allowed: true };
-    }
-  }
-
-  for (const item of checklistMatches) {
-    if (
-      canAccessSubjectAsAssignedUser(
-        user.userId,
-        item.courseFile?.subject,
-        item.courseFile?.faculty,
-        item.courseFile?.facultyId,
-        { itemIndex: item.itemIndex }
-      )
-    ) {
-      return { allowed: true };
-    }
-  }
-
-  for (const sub of labMatches) {
-    if (
-      sub.facultyId === user.userId ||
-      canAccessSubjectAsAssignedUser(
-        user.userId,
-        sub.courseFile?.subject,
-        sub.courseFile?.faculty,
-        sub.courseFile?.facultyId,
-        { itemIndex: sub.itemIndex, batch: sub.batch }
-      )
-    ) {
-      return { allowed: true };
-    }
-  }
-
-  // SubjectSharedDocument: check direct subject AND sibling divisions (same subjectCode, academicYear, semester)
-  for (const sDoc of subjectSharedMatches) {
-    if (!sDoc.subject) continue;
-    if (
-      canAccessSubjectAsAssignedUser(user.userId, sDoc.subject, null, null, {
-        itemIndex: sDoc.itemIndex,
-        isSharedDoc: true,
-      })
-    ) {
-      return { allowed: true };
-    }
-    const siblingSubjects = await prisma.subject.findMany({
-      where: {
-        subjectCode: sDoc.subject.subjectCode,
-        academicYear: sDoc.subject.academicYear,
-        semester: sDoc.subject.semester,
-      },
-      select: subjectSelect,
-    });
-    for (const sib of siblingSubjects) {
-      if (
-        canAccessSubjectAsAssignedUser(user.userId, sib, null, null, {
-          itemIndex: sDoc.itemIndex,
-          isSharedDoc: true,
-        })
-      ) {
-        return { allowed: true };
-      }
-    }
   }
 
   return { allowed: false, reason: 'You are not authorized to access this subject file' };

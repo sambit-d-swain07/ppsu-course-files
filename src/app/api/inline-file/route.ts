@@ -3,8 +3,8 @@ import { verifyToken } from '@/lib/jwt';
 import {
   prisma,
   normalizeSchoolCode,
+  normalizeSemesterKey,
   getSubjectSharedDocuments,
-  getSchoolSharedDocuments,
 } from '@/lib/mock-data';
 import { getValueAtFieldPath } from '@/lib/strip-base64';
 import { LAB_ITEMS, getSubjectRoles } from '@/lib/subject-access';
@@ -74,6 +74,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           id: true,
           facultyId: true,
           school: true,
+          semester: true,
           subjectId: true,
           subject: {
             select: {
@@ -91,6 +92,18 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             },
           },
           faculty: { select: { assignedCoordinatorId: true } },
+          checklistItems: {
+            where: { itemIndex },
+            select: { fileName: true, fileUrl: true, subItemsJson: true },
+          },
+          ...(batch
+            ? {
+                labSubmissions: {
+                  where: { batch, itemIndex },
+                  select: { fileName: true, fileUrl: true, subItemsJson: true },
+                },
+              }
+            : {}),
         },
       });
       if (!cf) return new NextResponse('Not found', { status: 404 });
@@ -113,27 +126,19 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         return new NextResponse('Forbidden', { status: 403 });
       }
 
-      if (batch) {
-        const sub = await prisma.labChecklistSubmission.findUnique({
-          where: {
-            courseFileId_batch_itemIndex: { courseFileId: cfId, batch, itemIndex },
-          },
-          select: { fileName: true, fileUrl: true, subItemsJson: true },
-        });
+      if (batch && Array.isArray((cf as any).labSubmissions) && (cf as any).labSubmissions.length > 0) {
+        const sub = (cf as any).labSubmissions[0];
         dataUrl = resolveFieldFromRecord(sub, field);
         if (sub?.fileName) fallbackName = sub.fileName;
       }
 
-      if (!dataUrl) {
-        const item = await prisma.checklistItem.findUnique({
-          where: { courseFileId_itemIndex: { courseFileId: cfId, itemIndex } },
-          select: { fileName: true, fileUrl: true, subItemsJson: true },
-        });
+      if (!dataUrl && Array.isArray(cf.checklistItems) && cf.checklistItems.length > 0) {
+        const item = cf.checklistItems[0];
         dataUrl = resolveFieldFromRecord(item, field);
         if (item?.fileName) fallbackName = item.fileName;
       }
 
-      if (!dataUrl && (s?.id || cf.subjectId)) {
+      if (!dataUrl && itemIndex !== 5 && (s?.id || cf.subjectId)) {
         const sharedDocs = await getSubjectSharedDocuments(s?.id || cf.subjectId!, s || undefined);
         const shared = sharedDocs.find((d: any) => d.itemIndex === itemIndex);
         dataUrl = resolveFieldFromRecord(shared, field);
@@ -143,10 +148,45 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       if (!dataUrl) {
         const schoolCode = normalizeSchoolCode(s?.school || cf.school);
         if (schoolCode) {
-          const schoolDocs = await getSchoolSharedDocuments(schoolCode);
-          const sDoc = schoolDocs.find((d: any) => d.itemIndex === itemIndex);
-          dataUrl = resolveFieldFromRecord(sDoc, field);
-          if (sDoc?.fileName) fallbackName = sDoc.fileName;
+          const sDoc = await prisma.schoolSharedDocument.findUnique({
+            where: { school_itemIndex: { school: schoolCode, itemIndex } },
+            select: { fileName: true, fileUrl: true, subItemsJson: true },
+          });
+          if (sDoc) {
+            dataUrl = resolveFieldFromRecord(sDoc, field);
+            // Item 5 Academic Calendar is flattened by mergeChecklistItemsInMemory into `subItems.fileUrl`
+            if (!dataUrl && itemIndex === 5 && (field === 'subItems.fileUrl' || field === 'fileUrl')) {
+              let adminCal: any = null;
+              if (sDoc.subItemsJson) {
+                try {
+                  const parsed = JSON.parse(sDoc.subItemsJson);
+                  const normSem = normalizeSemesterKey(s?.semester || cf.semester);
+                  if (parsed.semesters?.[normSem]) {
+                    adminCal = parsed.semesters[normSem];
+                  } else if (parsed.terms) {
+                    for (const t of Object.values(parsed.terms) as any[]) {
+                      if (t.semesters?.[normSem]) {
+                        adminCal = t.semesters[normSem];
+                        break;
+                      } else if (t.commonFile?.fileUrl) {
+                        adminCal = t.commonFile;
+                      }
+                    }
+                  }
+                  if (!adminCal?.fileUrl && parsed.commonFile?.fileUrl) {
+                    adminCal = parsed.commonFile;
+                  }
+                } catch {}
+              }
+              const resolved = adminCal?.fileUrl || sDoc.fileUrl;
+              if (typeof resolved === 'string' && resolved.startsWith('data:')) {
+                dataUrl = resolved;
+              }
+              fallbackName = adminCal?.fileName || sDoc.fileName || fallbackName;
+            } else if (sDoc.fileName) {
+              fallbackName = sDoc.fileName;
+            }
+          }
         }
       }
     } else if (subjectId) {
