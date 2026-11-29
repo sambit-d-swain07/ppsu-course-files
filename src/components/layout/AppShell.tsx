@@ -131,39 +131,28 @@ export default function AppShell({
       {/* Global Sidebar */}
       <aside className={sidebarClass}>
         <div className="sidebar-brand">
-          <div className="sidebar-logo-box bg-white p-2 rounded-3 shadow-sm mb-2 d-flex align-items-center justify-content-center">
+          <div
+            className="sidebar-logo-box bg-white p-2 mb-2 d-flex align-items-center justify-content-center"
+            style={{ borderRadius: '6px' }}
+          >
             <img
               src="/PPSUNAACA+Logo.png"
               alt="PPSU Logo"
               style={{
-                height: isCollapsed ? '28px' : '44px',
+                height: isCollapsed ? '28px' : '40px',
                 width: 'auto',
                 maxWidth: '100%',
                 objectFit: 'contain',
-                transition: 'all 0.25s ease',
               }}
             />
           </div>
           {!isCollapsed && (
-            <>
-              <div
-                className="fw-bold text-white text-center sidebar-brand-text"
-                style={{ fontSize: '0.9rem', letterSpacing: '0.3px' }}
-              >
-                Course Files Portal
-              </div>
-              <div
-                className="badge rounded-pill mt-1 sidebar-badge"
-                style={{
-                  background: portalBadgeBg,
-                  color: portalBadgeColor,
-                  fontSize: '0.68rem',
-                  fontWeight: 600,
-                }}
-              >
-                {portalBadgeText}
-              </div>
-            </>
+            <div
+              className="text-white text-center sidebar-brand-text"
+              style={{ fontSize: '15px', fontWeight: 600 }}
+            >
+              Course Files
+            </div>
           )}
         </div>
 
@@ -187,8 +176,8 @@ export default function AppShell({
                 >
                   <span className="sidebar-nav-icon text-secondary">{link.icon}</span>
                   <span className="flex-grow-1 text-secondary sidebar-nav-text">{link.label}</span>
-                  <span className="ms-auto sidebar-nav-text" title="Locked">
-                    🔒
+                  <span className="ms-auto sidebar-nav-text" style={{ fontSize: '13px' }}>
+                    Locked
                   </span>
                 </button>
               );
@@ -259,13 +248,11 @@ export default function AppShell({
               style={{
                 width: 34,
                 height: 34,
-                borderRadius: '50%',
+                borderRadius: '6px',
                 border: '1px solid var(--ppsu-border)',
                 background: '#ffffff',
                 color: 'var(--ppsu-navy-900)',
-                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.08)',
                 cursor: 'pointer',
-                transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
               }}
               title={isCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
               aria-label={isCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
@@ -351,16 +338,14 @@ export default function AppShell({
                 </button>
 
                 {profileDropdownOpen && (
-                  <div className="profile-menu-popover shadow-lg">
+                  <div className="profile-menu-popover" style={{ borderRadius: '6px' }}>
                     <div className="px-3 py-2 border-bottom mb-1">
-                      <div className="fw-bold text-navy-900 small">{user.name}</div>
-                      <div className="text-muted font-mono-ppsu" style={{ fontSize: '0.725rem' }}>
+                      <div style={{ fontWeight: 600, fontSize: '15px', color: 'var(--ppsu-navy-900)' }}>{user.name}</div>
+                      <div className="text-muted" style={{ fontSize: '13px' }}>
                         {user.email}
                       </div>
-                      <div className="mt-1 d-flex gap-1 flex-wrap">
-                        <span className={`badge-custom ${userRoleBadgeClass}`} style={{ fontSize: '0.65rem' }}>
-                          {userRoleBadge}
-                        </span>
+                      <div className="mt-1" style={{ fontSize: '13px', color: 'var(--ppsu-text-secondary)' }}>
+                        {userRoleBadge}
                       </div>
                     </div>
 
