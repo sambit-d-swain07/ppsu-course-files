@@ -7,6 +7,7 @@ import {
   getSchoolSharedDocuments,
 } from '@/lib/mock-data';
 import { getValueAtFieldPath } from '@/lib/strip-base64';
+import { LAB_ITEMS, getSubjectRoles } from '@/lib/subject-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -95,23 +96,22 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       if (!cf) return new NextResponse('Not found', { status: 404 });
 
       const s = cf.subject;
-      const hasAccess =
+      const roles = getSubjectRoles(payload.userId, s);
+      const isDirectTeacherOrCoord =
         payload.role === 'ADMIN' ||
-        payload.role === 'COORDINATOR' ||
-        payload.role === 'EVALUATOR' ||
         cf.facultyId === payload.userId ||
         cf.faculty?.assignedCoordinatorId === payload.userId ||
-        (s &&
-          [
-            s.courseTeacherId,
-            s.courseCoordinatorId,
-            s.evaluatorId,
-            s.labTeacherAId,
-            s.labTeacherBId,
-            s.labTeacherCId,
-          ].includes(payload.userId));
+        roles.isCourseTeacher ||
+        roles.isCourseCoordinator ||
+        roles.isEvaluator;
+      const isPermittedLabAccess =
+        roles.accessLevel === 'LAB' &&
+        LAB_ITEMS.includes(itemIndex) &&
+        (!batch || roles.ownedBatches.includes(String(batch).toUpperCase().trim()));
 
-      if (!hasAccess) return new NextResponse('Forbidden', { status: 403 });
+      if (!isDirectTeacherOrCoord && !isPermittedLabAccess) {
+        return new NextResponse('Forbidden', { status: 403 });
+      }
 
       if (batch) {
         const sub = await prisma.labChecklistSubmission.findUnique({
@@ -167,19 +167,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         },
       });
       if (!s) return new NextResponse('Not found', { status: 404 });
-      const hasAccess =
+      const roles = getSubjectRoles(payload.userId, s);
+      const isDirectSubjectAccess =
         payload.role === 'ADMIN' ||
-        payload.role === 'COORDINATOR' ||
-        payload.role === 'EVALUATOR' ||
-        [
-          s.courseTeacherId,
-          s.courseCoordinatorId,
-          s.evaluatorId,
-          s.labTeacherAId,
-          s.labTeacherBId,
-          s.labTeacherCId,
-        ].includes(payload.userId);
-      if (!hasAccess) return new NextResponse('Forbidden', { status: 403 });
+        roles.isCourseTeacher ||
+        roles.isCourseCoordinator ||
+        roles.isEvaluator ||
+        (roles.accessLevel === 'LAB' && LAB_ITEMS.includes(itemIndex));
+      if (!isDirectSubjectAccess) return new NextResponse('Forbidden', { status: 403 });
 
       const sharedDocs = await getSubjectSharedDocuments(subjectId, s);
       const shared = sharedDocs.find((d: any) => d.itemIndex === itemIndex);
@@ -212,7 +207,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       headers: {
         'Content-Type': decoded.mimeType,
         'Content-Disposition': disposition,
-        'Cache-Control': 'private, max-age=3600',
+        'Cache-Control': 'private, no-cache, must-revalidate',
+        Vary: 'Cookie',
       },
     });
   } catch (err: any) {

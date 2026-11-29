@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { get } from '@vercel/blob';
 import { verifyToken } from '@/lib/jwt';
+import { authorizeFileAccess, isAllowedBlobUrl, PENDING_UPLOAD_COOKIE } from '@/lib/file-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,6 +40,18 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   if (!blobUrl) {
     return new NextResponse('Missing url parameter', { status: 400 });
+  }
+
+  // 3. Enforce strict Blob store host allowlist
+  if (!isAllowedBlobUrl(blobUrl)) {
+    return new NextResponse('Forbidden: Invalid storage host', { status: 403 });
+  }
+
+  // 4. Verify database ownership & user access (ignore any client-supplied IDs)
+  const pendingToken = req.cookies.get(PENDING_UPLOAD_COOKIE)?.value;
+  const authz = await authorizeFileAccess(payload, blobUrl, pendingToken);
+  if (!authz.allowed) {
+    return new NextResponse(authz.reason || 'Forbidden', { status: 403 });
   }
 
   try {
@@ -69,7 +82,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       headers: {
         'Content-Type': contentType,
         'Content-Disposition': disposition,
-        'Cache-Control': 'private, max-age=3600',
+        'Cache-Control': 'private, no-cache, must-revalidate',
+        Vary: 'Cookie',
       },
     });
   } catch (err: any) {

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getFileFromStoreAsync } from '@/lib/file-storage';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { verifyToken } from '@/lib/jwt';
+import { authorizeFileAccess } from '@/lib/file-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,7 +46,21 @@ async function createPlaceholderPdfBuffer(fileName?: string): Promise<Uint8Array
 
 export async function GET(req: NextRequest, props: { params: Promise<{ fileId: string }> }) {
   try {
+    const authToken = req.cookies.get('ppsu_auth_token')?.value;
+    if (!authToken) {
+      return new NextResponse('Unauthorized', { status: 401 });
+    }
+    const payload = await verifyToken(authToken);
+    if (!payload) {
+      return new NextResponse('Unauthorized', { status: 401 });
+    }
+
     const { fileId } = await props.params;
+    const authz = await authorizeFileAccess(payload, `/api/upload/${fileId}`);
+    if (!authz.allowed) {
+      return new NextResponse(authz.reason || 'Forbidden', { status: 403 });
+    }
+
     const file = await getFileFromStoreAsync(fileId);
 
     if (file) {
@@ -54,7 +70,8 @@ export async function GET(req: NextRequest, props: { params: Promise<{ fileId: s
         headers: {
           'Content-Type': file.mimeType || 'application/pdf',
           'Content-Disposition': `inline; filename="${encodeURIComponent(file.fileName)}"`,
-          'Cache-Control': 'public, max-age=3600',
+          'Cache-Control': 'private, no-cache, must-revalidate',
+          Vary: 'Cookie',
         },
       });
     }

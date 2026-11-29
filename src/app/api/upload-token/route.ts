@@ -23,6 +23,7 @@ import {
 import { issueSignedToken } from '@vercel/blob';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyToken } from '@/lib/jwt';
+import { PENDING_UPLOAD_COOKIE, signPendingUploadCookie } from '@/lib/file-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -100,11 +101,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   // 3. Handle Presigned URL flow (Modern Vercel Blob OIDC architecture)
   if (body?.type === 'blob.generate-presigned-url' || (!rwToken && storeId)) {
     try {
+      let issuedPathname = '';
       const jsonResponse = await handleUploadPresigned({
         body: body as HandleUploadPresignedBody,
         request: req,
         webhookPublicKey: webhookKey,
         getSignedToken: async (pathname) => {
+          issuedPathname = pathname;
           const signedToken = await issueSignedToken({
             pathname,
             operations: ['put'],
@@ -125,7 +128,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         },
       });
 
-      return NextResponse.json(jsonResponse);
+      const res = NextResponse.json(jsonResponse);
+      if (issuedPathname) {
+        const pendingCookie = await signPendingUploadCookie(payload.userId, issuedPathname);
+        res.cookies.set(PENDING_UPLOAD_COOKIE, pendingCookie, {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 60 * 15,
+        });
+      }
+      return res;
     } catch (error: any) {
       console.error('[upload-token presigned error]', error?.message || error);
       let errorMsg = error?.message ?? 'Presigned upload failed';
