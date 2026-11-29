@@ -9,7 +9,8 @@ import {
 } from '@/lib/mock-data';
 import { verifyToken } from '@/lib/jwt';
 import { noStoreJson } from '@/lib/api-response';
-import { generatePdfBuffer } from '@/lib/pdf-generator';
+import { generatePdfWithReport } from '@/lib/pdf-generator';
+import { getSubjectRoles } from '@/lib/subject-access';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -18,8 +19,8 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
   try {
     const token = req.cookies.get('ppsu_auth_token')?.value;
     const payload = token ? await verifyToken(token) : null;
-    if (!payload || !['FACULTY', 'COORDINATOR', 'ADMIN'].includes(payload.role)) {
-      return noStoreJson({ error: 'Unauthorized' }, { status: 403 });
+    if (!payload || !['FACULTY', 'COORDINATOR', 'EVALUATOR', 'ADMIN'].includes(payload.role)) {
+      return noStoreJson({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { id } = await props.params;
@@ -30,11 +31,17 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
 
     const subject = courseFile.subject || (courseFile.subjectId ? await getSubjectById(courseFile.subjectId) : null);
     const faculty = courseFile.faculty;
-    const isAssignedEvaluator =
-      (subject?.evaluatorId && subject.evaluatorId === payload.userId) ||
-      (faculty?.assignedCoordinatorId && faculty.assignedCoordinatorId === payload.userId) ||
-      (!subject?.evaluatorId && !faculty?.assignedCoordinatorId);
-    if (payload.role === 'COORDINATOR' && !isAssignedEvaluator) {
+    const roles = getSubjectRoles(payload.userId, subject);
+    const hasSubjectOrFileAccess =
+      payload.role === 'ADMIN' ||
+      courseFile.facultyId === payload.userId ||
+      faculty?.assignedCoordinatorId === payload.userId ||
+      roles.isCourseTeacher ||
+      roles.isCourseCoordinator ||
+      roles.isEvaluator ||
+      roles.ownedBatches.length > 0;
+
+    if (!hasSubjectOrFileAccess) {
       return noStoreJson({ error: 'Forbidden' }, { status: 403 });
     }
 
@@ -52,15 +59,33 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
       schoolSharedDocs
     );
 
-    const pdfBuffer = await generatePdfBuffer(courseFile, checklist, subject);
+    const { buffer: pdfBuffer, pageCount, attachments } = await generatePdfWithReport(courseFile, checklist, subject);
     const safeCode = (courseFile.courseCode || 'course-file').replace(/[^a-z0-9_-]/gi, '_');
+    const isDownload = new URL(req.url).searchParams.get('download') === '1';
+    const failedAttachments = attachments.filter((a) => a.status === 'failed');
+    const includedCount = attachments.filter((a) => a.status === 'included').length;
 
-    return new NextResponse(pdfBuffer as any, {
+    // Stream PDF in 64KB chunks to support >4.5MB files on Vercel without buffered payload limits
+    const CHUNK_SIZE = 64 * 1024;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let offset = 0; offset < pdfBuffer.length; offset += CHUNK_SIZE) {
+          controller.enqueue(new Uint8Array(pdfBuffer.subarray(offset, offset + CHUNK_SIZE)));
+        }
+        controller.close();
+      },
+    });
+
+    return new NextResponse(stream as any, {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `inline; filename="merged-course-file-${safeCode}.pdf"`,
+        'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="merged-course-file-${safeCode}.pdf"`,
         'Cache-Control': 'private, no-store, max-age=0, must-revalidate',
+        'X-Merged-Pdf-Page-Count': String(pageCount),
+        'X-Merged-Pdf-Included': String(includedCount),
+        'X-Merged-Pdf-Failed': String(failedAttachments.length),
+        'X-Merged-Pdf-Report': encodeURIComponent(JSON.stringify(attachments)),
         Vary: 'Cookie'
       }
     });

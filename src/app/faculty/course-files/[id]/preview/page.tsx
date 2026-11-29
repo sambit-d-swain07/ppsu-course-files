@@ -3,6 +3,25 @@
 import { useEffect, useState, use } from 'react';
 import { Spinner, Alert, Button } from 'react-bootstrap';
 
+function decodeHtmlEntities(input?: string | null): string {
+  if (!input) return '';
+  return String(input)
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = Number(num);
+      return Number.isFinite(code) ? String.fromCharCode(code) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : _;
+    });
+}
+
 const CHECKLIST_ITEMS = [
   { index: 1,  name: 'Institute Vision, Mission & PEO, PSO & PO' },
   { index: 2,  name: 'Time Table of the Faculty' },
@@ -490,6 +509,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
   const [downloadingDocx, setDownloadingDocx] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [pdfProgress, setPdfProgress] = useState('');
+  const [pdfWarnings, setPdfWarnings] = useState<Array<{ itemIndex: number; fileName: string; reason?: string }>>([]);
   const [mobileScale, setMobileScale] = useState(1);
 
   // Scale preview pages to fit mobile screen width
@@ -538,100 +558,40 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
 
   const handleDownloadPdf = async () => {
     setGeneratingPdf(true);
-    setPdfProgress('Preparing pages…');
+    setPdfProgress('Generating & downloading merged PDF…');
+    setPdfWarnings([]);
     try {
-      const [{ default: jsPDF }, { default: html2canvas }] = await Promise.all([
-        import('jspdf'),
-        import('html2canvas'),
-      ]);
-
-      const pages = Array.from(document.querySelectorAll('.preview-page')) as HTMLElement[];
-      if (pages.length === 0) {
-        alert('No preview pages found. Please wait for the page to fully load and try again.');
-        return;
+      const res = await fetch(`/api/course-files/${courseFileId}/merged-pdf?download=1`, {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `Failed to generate merged PDF (HTTP ${res.status})`);
       }
 
-      // ---- Force desktop layout (860px) before capture ----
-      // On mobile the elements render narrow; we need A4-width layout for correct PDF.
-      const CAPTURE_WIDTH = 860;
-      const container = document.querySelector('.preview-page-container') as HTMLElement | null;
-      const savedContainerStyle = container ? container.style.cssText : '';
-      const savedPageStyles = pages.map(p => p.style.cssText);
-
-      if (container) {
-        container.style.cssText = `width:${CAPTURE_WIDTH}px !important;min-width:${CAPTURE_WIDTH}px !important;max-width:${CAPTURE_WIDTH}px !important;transform:none !important;overflow:visible !important;`;
-      }
-      pages.forEach(p => {
-        p.style.cssText += `width:${CAPTURE_WIDTH}px !important;min-width:${CAPTURE_WIDTH}px !important;overflow:visible !important;`;
-      });
-
-      // Wait for reflow
-      await new Promise(resolve => setTimeout(resolve, 500));
-
-      const A4_W_MM = 210;
-      const A4_H_MM = 297;
-      const A4_RATIO = A4_H_MM / A4_W_MM;
-      const SCALE = 2;
-
-      const pdf = new jsPDF({
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4',
-        compress: true,
-      });
-
-      let firstPage = true;
-
-      try {
-        for (let i = 0; i < pages.length; i++) {
-          setPdfProgress(`Rendering page ${i + 1} of ${pages.length}…`);
-          const page = pages[i];
-
-          const canvas = await html2canvas(page, {
-            scale: SCALE,
-            useCORS: true,
-            allowTaint: true,
-            backgroundColor: '#ffffff',
-            scrollX: 0,
-            scrollY: 0,
-            logging: false,
-          });
-
-          const canvasW = canvas.width;
-          const canvasH = canvas.height;
-          const pageH = Math.round(canvasW * A4_RATIO);
-          const numSlices = Math.ceil(canvasH / pageH);
-
-          for (let s = 0; s < numSlices; s++) {
-            const sliceTop    = s * pageH;
-            const sliceHeight = Math.min(pageH, canvasH - sliceTop);
-
-            const sliceCanvas = document.createElement('canvas');
-            sliceCanvas.width  = canvasW;
-            sliceCanvas.height = sliceHeight;
-            const ctx = sliceCanvas.getContext('2d')!;
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, canvasW, sliceHeight);
-            ctx.drawImage(canvas, 0, sliceTop, canvasW, sliceHeight, 0, 0, canvasW, sliceHeight);
-
-            const imgData = sliceCanvas.toDataURL('image/jpeg', 0.92);
-            const sliceH_MM = (sliceHeight / pageH) * A4_H_MM;
-
-            if (!firstPage) pdf.addPage();
-            firstPage = false;
-
-            pdf.addImage(imgData, 'JPEG', 0, 0, A4_W_MM, sliceH_MM);
+      const rawReport = res.headers.get('x-merged-pdf-report');
+      if (rawReport) {
+        try {
+          const parsed = JSON.parse(decodeURIComponent(rawReport));
+          if (Array.isArray(parsed)) {
+            const failed = parsed.filter((a: any) => a?.status === 'failed');
+            if (failed.length > 0) {
+              setPdfWarnings(failed);
+            }
           }
-        }
-      } finally {
-        // ---- Restore original styles ----
-        if (container) container.style.cssText = savedContainerStyle;
-        pages.forEach((p, idx) => { p.style.cssText = savedPageStyles[idx]; });
+        } catch {}
       }
 
-      setPdfProgress('Saving PDF…');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
       const safeCode = (cf?.courseCode || 'course-file').replace(/[^a-z0-9_-]/gi, '_');
-      pdf.save(`merged-course-file-${safeCode}.pdf`);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `merged-course-file-${safeCode}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (err: any) {
       console.error('PDF generation error:', err);
       alert('Error generating PDF: ' + (err.message || 'Unknown error'));
@@ -656,11 +616,11 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
     try { return JSON.parse(it.subItemsJson); } catch { return null; }
   };
 
-  const dept   = cf.department || cf.faculty?.department || 'Computer Engineering';
-  const school = cf.school || cf.faculty?.school || 'School of Engineering';
-  const faculty = cf.facultyName || cf.faculty?.name || '';
-  const code   = cf.courseCode || '';
-  const title  = cf.courseTitle || '';
+  const dept   = decodeHtmlEntities(cf.department || cf.faculty?.department || 'Computer Engineering');
+  const school = decodeHtmlEntities(cf.school || cf.faculty?.school || 'School of Engineering');
+  const faculty = decodeHtmlEntities(cf.facultyName || cf.faculty?.name || '');
+  const code   = decodeHtmlEntities(cf.courseCode || '');
+  const title  = decodeHtmlEntities(cf.courseTitle || '');
 
   return (
     <div className="preview-outer-wrapper" style={{ background: '#525659', minHeight: '100vh', paddingBottom: '40px' }}>
@@ -771,6 +731,23 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
           </Button>
         </div>
       </div>
+
+      {pdfWarnings.length > 0 && (
+        <div className="no-print mx-auto mt-3 px-3" style={{ maxWidth: '860px' }}>
+          <Alert variant="warning" dismissible onClose={() => setPdfWarnings([])} className="mb-0 shadow-sm">
+            <div className="fw-bold mb-1">
+              ⚠️ {pdfWarnings.length} attachment(s) could not be embedded in the downloaded PDF (a notice page was added for each):
+            </div>
+            <ul className="mb-0 small ps-3">
+              {pdfWarnings.map((w, idx) => (
+                <li key={idx}>
+                  <strong>Item #{w.itemIndex} — {w.fileName}</strong>: {w.reason || 'Unavailable or unsupported format'}
+                </li>
+              ))}
+            </ul>
+          </Alert>
+        </div>
+      )}
 
       {/* Preview container — scales down on mobile so A4 pages fit the screen */}
       <div

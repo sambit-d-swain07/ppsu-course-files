@@ -30,6 +30,25 @@ pdfmake.setFonts({
   }
 });
 
+function decodeHtmlEntities(input?: string | null): string {
+  if (!input) return '';
+  return String(input)
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = Number(num);
+      return Number.isFinite(code) ? String.fromCharCode(code) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : _;
+    });
+}
+
 const CHECKLIST_ITEMS = [
   { index: 1,  name: 'Institute Vision, Mission & PEO, PSO & PO' },
   { index: 2,  name: 'Time Table of the Faculty' },
@@ -333,17 +352,48 @@ function collectUniqueEntries(item: any, subsObj: any): Array<{ key: string; url
       subsObj.lessonPlanTutorial,
       subsObj.outcomeLecture,
       subsObj.outcomeLab,
+      subsObj.outcomeTutorial,
+      subsObj.assignmentTopics,
       subsObj.sampleAssignment,
       subsObj.marksFile,
       subsObj.timetable,
       subsObj.questionPaper,
       subsObj.sampleAnswerSheet,
+      subsObj.gradeSheet,
+      subsObj.resultAnalysis,
       subsObj.file
     ];
 
     subFileObjects.forEach((sf) => {
       if (sf) addEntry(sf.fileUrl || sf.url, sf.fileName || sf.name);
     });
+
+    if (subsObj.ceGuidelines && typeof subsObj.ceGuidelines === 'object') {
+      const cg = subsObj.ceGuidelines;
+      if (cg.fileUrl || cg.url) addEntry(cg.fileUrl || cg.url, cg.fileName || cg.name);
+      if (cg.file && typeof cg.file === 'object') {
+        addEntry(cg.file.fileUrl || cg.file.url, cg.file.fileName || cg.file.name);
+      }
+      Object.values(cg).forEach((nested: any) => {
+        if (nested && typeof nested === 'object') {
+          if (nested.fileUrl || nested.url) addEntry(nested.fileUrl || nested.url, nested.fileName || nested.name);
+          if (nested.file && typeof nested.file === 'object') {
+            addEntry(nested.file.fileUrl || nested.file.url, nested.file.fileName || nested.file.name);
+          }
+        }
+      });
+    }
+
+    if (Array.isArray(subsObj.assignments)) {
+      subsObj.assignments.forEach((a: any) => {
+        if (a && typeof a === 'object') {
+          if (a.fileUrl || a.url) addEntry(a.fileUrl || a.url, a.fileName || a.name);
+          if (a.file && typeof a.file === 'object') {
+            addEntry(a.file.fileUrl || a.file.url, a.file.fileName || a.file.name);
+          }
+        }
+      });
+    }
 
     ['vision', 'mission', 'deptVision', 'deptMission', 'peo', 'pso', 'po'].forEach((k) => {
       const obj = subsObj[k];
@@ -442,11 +492,59 @@ const standardTableLayout = {
   paddingBottom: () => 3
 };
 
+export interface MergedAttachmentReportItem {
+  itemIndex: number;
+  itemName: string;
+  fileName: string;
+  status: 'included' | 'failed';
+  kind: 'pdf' | 'image' | 'csv' | 'txt' | 'unsupported' | 'missing';
+  reason?: string;
+}
+
+export interface GeneratedPdfResult {
+  buffer: Buffer;
+  pageCount: number;
+  attachments: MergedAttachmentReportItem[];
+}
+
+function parseCsvRows(text: string): string[][] {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.map((line) => {
+    const row: string[] = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') {
+        if (inQ && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQ = !inQ;
+        }
+      } else if (char === ',' && !inQ) {
+        row.push(cur.trim());
+        cur = '';
+      } else {
+        cur += char;
+      }
+    }
+    row.push(cur.trim());
+    return row;
+  });
+}
+
 export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any): Promise<Buffer> {
+  const res = await generatePdfWithReport(cf, checklist, subject);
+  return res.buffer;
+}
+
+export async function generatePdfWithReport(cf: any, checklist: any[], subject?: any): Promise<GeneratedPdfResult> {
   const logoDataUri = getLogoBase64();
   const hasLogo = Boolean(logoDataUri);
   const schoolLogoDataUri = getSchoolLogoBase64();
   const hasSchoolLogo = Boolean(schoolLogoDataUri);
+  const attachmentsReport: MergedAttachmentReportItem[] = [];
 
   const dbi = (idx: number) => checklist.find((c) => c.itemIndex === idx);
   const subs = (idx: number): any => {
@@ -456,30 +554,31 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
   };
 
   // Format Department Name
-  const rawDept = cf.department || cf.faculty?.department || subject?.department || 'Computer Engineering';
+  const rawDept = decodeHtmlEntities(cf.department || cf.faculty?.department || subject?.department || 'Computer Engineering');
   const deptName = rawDept.toLowerCase().startsWith('department of')
     ? rawDept
     : `Department of ${rawDept}`;
 
   // Format School Name
-  const rawSchool = cf.school || cf.faculty?.school || subject?.school || 'School of Engineering';
+  const rawSchool = decodeHtmlEntities(cf.school || cf.faculty?.school || subject?.school || 'School of Engineering');
   const schoolName = (rawSchool.toUpperCase() === 'SOE' || rawSchool === 'School of Engineering')
     ? 'School of Engineering'
     : rawSchool;
 
-  const faculty = cf.facultyName || cf.faculty?.name || 'Faculty Member';
+  const faculty = decodeHtmlEntities(cf.facultyName || cf.faculty?.name || 'Faculty Member');
   const facultyName = (faculty.toLowerCase().startsWith('mr.') || faculty.toLowerCase().startsWith('dr.') || faculty.toLowerCase().startsWith('ms.') || faculty.toLowerCase().startsWith('prof.'))
     ? faculty
     : `Mr. ${faculty}`;
 
-  const code = cf.courseCode || subject?.code || 'COURSE CODE';
-  const title = cf.courseTitle || subject?.title || 'COURSE TITLE';
+  const code = decodeHtmlEntities(cf.courseCode || subject?.code || 'COURSE CODE');
+  const title = decodeHtmlEntities(cf.courseTitle || subject?.title || 'COURSE TITLE');
 
   const mergedDoc = await PDFDocument.create();
 
-  async function appendPdfMakeDoc(docContent: any[]) {
+  async function appendPdfMakeDoc(docContent: any[], pageOrientation?: 'portrait' | 'landscape') {
     const docDef: any = {
       pageSize: 'A4',
+      ...(pageOrientation ? { pageOrientation } : {}),
       pageMargins: [35, 35, 35, 35],
       defaultStyle: {
         font: 'Roboto',
@@ -499,11 +598,132 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
     copiedPages.forEach((p) => mergedDoc.addPage(p));
   }
 
-  async function appendRawBuffers(buffers: Array<{ buffer: Buffer; fileName?: string }>): Promise<boolean> {
+  async function appendRawBuffers(
+    itemIndex: number,
+    itemName: string,
+    buffers: Array<{ buffer: Buffer; fileName?: string }>
+  ): Promise<boolean> {
     let successAny = false;
     for (const b of buffers) {
+      const fName = b.fileName || 'Attachment';
+      const lower = fName.toLowerCase();
       const ok = await appendBufferToDoc(mergedDoc, b.buffer, b.fileName);
-      if (ok) successAny = true;
+      if (ok) {
+        const isImg = /\.(png|jpg|jpeg)$/i.test(lower);
+        attachmentsReport.push({
+          itemIndex,
+          itemName,
+          fileName: fName,
+          status: 'included',
+          kind: isImg ? 'image' : 'pdf',
+        });
+        successAny = true;
+        continue;
+      }
+
+      // Check if CSV or TXT -> render as pdfmake table (landscape if wide, multi-page if long)
+      const isCsv = /\.csv$/i.test(lower);
+      const isTxt = /\.txt$/i.test(lower);
+      if (isCsv || isTxt) {
+        try {
+          const text = b.buffer.toString('utf8').trim();
+          const allRows = isCsv ? parseCsvRows(text) : text.split(/\r?\n/).map((l) => [l]);
+          if (allRows.length > 0) {
+            const maxCols = Math.max(...allRows.map((r) => r.length), 1);
+            const MAX_ROWS = 2000;
+            const truncated = allRows.length > MAX_ROWS;
+            const rowsToRender = truncated ? allRows.slice(0, MAX_ROWS) : allRows;
+            const isWide = maxCols > 6;
+            const fontSize = maxCols > 10 ? 6.5 : maxCols > 6 ? 7.5 : 8.5;
+
+            const normalizedRows = rowsToRender.map((r, rIdx) => {
+              const cells = Array.from({ length: maxCols }, (_, cIdx) => {
+                const cellVal = decodeHtmlEntities(r[cIdx] ?? '');
+                return {
+                  text: cellVal,
+                  bold: isCsv && rIdx === 0,
+                  fillColor: isCsv && rIdx === 0 ? '#f1f5f9' : rIdx % 2 === 1 ? '#f8fafc' : undefined,
+                  fontSize,
+                };
+              });
+              return cells;
+            });
+
+            const docNodes: any[] = [
+              buildPageHeader(schoolName, hasLogo, hasSchoolLogo),
+              {
+                text: `${itemIndex}. ${itemName.toUpperCase()} — ${decodeHtmlEntities(fName)}`,
+                fontSize: 11,
+                bold: true,
+                margin: [0, 4, 0, 8],
+              },
+              {
+                table: {
+                  headerRows: isCsv ? 1 : 0,
+                  dontBreakRows: true,
+                  widths: Array(maxCols).fill('*'),
+                  body: normalizedRows,
+                },
+                layout: {
+                  hLineWidth: () => 0.5,
+                  vLineWidth: () => 0.5,
+                  hLineColor: () => '#cbd5e1',
+                  vLineColor: () => '#cbd5e1',
+                  paddingLeft: () => (isWide ? 3 : 5),
+                  paddingRight: () => (isWide ? 3 : 5),
+                  paddingTop: () => 3,
+                  paddingBottom: () => 3,
+                },
+              },
+            ];
+            if (truncated) {
+              docNodes.push({
+                text: `Note: Showing first ${MAX_ROWS} of ${allRows.length} rows from ${fName}. Download the original file for full data.`,
+                fontSize: 8.5,
+                italics: true,
+                color: '#64748b',
+                margin: [0, 8, 0, 0],
+              });
+            }
+            await appendPdfMakeDoc(docNodes, isWide ? 'landscape' : 'portrait');
+            attachmentsReport.push({
+              itemIndex,
+              itemName,
+              fileName: fName,
+              status: 'included',
+              kind: isCsv ? 'csv' : 'txt',
+            });
+            successAny = true;
+            continue;
+          }
+        } catch (csvErr: any) {
+          console.error(`CSV/TXT render error for ${fName}:`, csvErr);
+        }
+      }
+
+      // Unsupported (e.g. DOCX/XLSX) or corrupt file -> render explicit notice page, never skip silently
+      const reason = /\.(docx?|xlsx?)$/i.test(lower)
+        ? 'Office document (.docx/.xlsx) cannot be embedded directly as PDF pages. Download the original file from the checklist.'
+        : 'File format is unsupported or the file could not be parsed as a valid PDF/image.';
+      await appendPdfMakeDoc([
+        buildPageHeader(schoolName, hasLogo, hasSchoolLogo),
+        {
+          text: `${itemIndex}. ${itemName.toUpperCase()}`,
+          fontSize: 12,
+          bold: true,
+          decoration: 'underline',
+          margin: [0, 0, 0, 14],
+        },
+        ...buildMissingNotice(itemName, fName, reason),
+      ]);
+      attachmentsReport.push({
+        itemIndex,
+        itemName,
+        fileName: fName,
+        status: 'failed',
+        kind: 'unsupported',
+        reason,
+      });
     }
     return successAny;
   }
@@ -661,15 +881,18 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
 
     if (item.index === 1) {
       const item1Sub = subs(1);
-      if (item1Sub) {
+      const item1Mode = item1Sub?.item1Mode || 'TEXT';
+      if (item1Sub && item1Mode !== 'UPLOAD') {
         const subKeys = ['vision', 'mission', 'deptVision', 'deptMission', 'peo', 'pso', 'po'] as const;
         const hasText = subKeys.some((sk) => item1Sub[sk]?.textContent?.trim());
-        if (hasText) {
+        const customSecs: any[] = Array.isArray(item1Sub.customSections) ? item1Sub.customSections : [];
+        const hasCustomText = customSecs.some((s: any) => s?.textContent?.trim());
+        if (hasText || hasCustomText) {
           hasStructuredContent = true;
           subKeys.forEach((sk) => {
             const text = item1Sub[sk]?.textContent;
             if (!text?.trim()) return;
-            const lines = text.split('\n').map((l: string) => l.trim()).filter(Boolean);
+            const lines = decodeHtmlEntities(text).split('\n').map((l: string) => l.trim()).filter(Boolean);
             const isMission = sk === 'mission';
             const isDeptVision = sk === 'deptVision';
             const isDeptMission = sk === 'deptMission';
@@ -791,7 +1014,7 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
                   widths: ['*'],
                   body: [
                     [{ text: col2Header, bold: true, alignment: 'center', fillColor: '#d9ead3', fontSize: 10 }],
-                    [{ text: text, fontSize: 10, alignment: 'justify', margin: [4, 4, 4, 4] }]
+                    [{ text: decodeHtmlEntities(text), fontSize: 10, alignment: 'justify', margin: [4, 4, 4, 4] }]
                   ]
                 },
                 layout: standardTableLayout
@@ -803,8 +1026,8 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
           const customSections = Array.isArray(item1Sub.customSections) ? item1Sub.customSections : [];
           customSections.forEach((sec: any) => {
             if (!sec?.textContent?.trim()) return;
-            const secLines = sec.textContent.split('\n').map((l: string) => l.trim()).filter(Boolean);
-            const secTitle = (sec.title || 'Custom Section').toUpperCase();
+            const secLines = decodeHtmlEntities(sec.textContent).split('\n').map((l: string) => l.trim()).filter(Boolean);
+            const secTitle = decodeHtmlEntities(sec.title || 'Custom Section').toUpperCase();
             if (secLines.length > 1) {
               const rows = secLines.map((line: string, idx: number) => {
                 const cleanText = line.replace(/^\d+[\.\)]\s*/, '').trim() || line;
@@ -1238,6 +1461,9 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
       }
     }
 
+    const item1Mode = item.index === 1 ? (sb?.item1Mode || 'TEXT') : null;
+    const allowItemAttachments = item.index !== 1 || item1Mode === 'UPLOAD';
+
     if (hasStructuredContent) {
       pendingPdfMakeContent.push(
         ...itemDividerContent,
@@ -1252,21 +1478,27 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
         },
         ...structuredContent
       );
-      if (uploadedBuffers.length > 0) {
+      if (allowItemAttachments && uploadedBuffers.length > 0) {
         await flushPendingPdfMake();
-        await appendRawBuffers(uploadedBuffers);
+        await appendRawBuffers(item.index, item.name, uploadedBuffers);
       }
-      if (failedFiles.length > 0) {
+      if (allowItemAttachments && failedFiles.length > 0) {
         for (const ff of failedFiles) {
-          pendingPdfMakeContent.push(...buildMissingNotice(item.name, ff.fileName || db?.fileName || sb?.fileName, ff.reason));
+          const fname = ff.fileName || db?.fileName || sb?.fileName || 'Attachment';
+          attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
+          pendingPdfMakeContent.push(...buildMissingNotice(item.name, fname, ff.reason));
         }
       }
-    } else if (isUploaded) {
+    } else if (isUploaded && allowItemAttachments) {
       if (uploadedBuffers.length > 0) {
         pendingPdfMakeContent.push(...itemDividerContent);
         await flushPendingPdfMake();
-        await appendRawBuffers(uploadedBuffers);
+        await appendRawBuffers(item.index, item.name, uploadedBuffers);
         if (failedFiles.length > 0) {
+          for (const ff of failedFiles) {
+            const fname = ff.fileName || db?.fileName || sb?.fileName || 'Attachment';
+            attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
+          }
           pendingPdfMakeContent.push(
             { text: '', pageBreak: 'before' },
             buildPageHeader(schoolName, hasLogo, hasSchoolLogo),
@@ -1281,6 +1513,10 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
           );
         }
       } else {
+        for (const ff of failedFiles) {
+          const fname = ff.fileName || db?.fileName || sb?.fileName || 'Attachment';
+          attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
+        }
         const failureSummary = failedFiles.map((f) => `${f.fileName || 'file'}: ${f.reason}`).join('; ');
         pendingPdfMakeContent.push(
           ...itemDividerContent,
@@ -1339,7 +1575,11 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
   await flushPendingPdfMake();
 
   const mergedBytes = await mergedDoc.save();
-  return Buffer.from(mergedBytes);
+  return {
+    buffer: Buffer.from(mergedBytes),
+    pageCount: mergedDoc.getPageCount(),
+    attachments: attachmentsReport,
+  };
 }
 
 /**
