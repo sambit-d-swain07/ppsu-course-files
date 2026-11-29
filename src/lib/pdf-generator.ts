@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { PDFDocument } from 'pdf-lib';
 import { get as blobGet } from '@vercel/blob';
-import { getFileFromStore } from './file-storage';
+import { getFileFromStoreAsync } from './file-storage';
 import { SAMPLE_PDF_DATA_URL } from './sample-pdf';
 
 // Require pdfmake directly to ensure compatibility across Node / Next.js serverless runtimes
@@ -174,8 +174,54 @@ function extractFileId(url?: string | null): string | null {
   return match ? match[1] : null;
 }
 
-async function resolveBufferFromUrl(url?: string | null, fileName?: string | null): Promise<Buffer | null> {
-  if (!url) return null;
+const PER_FILE_TIMEOUT_MS = 6000;
+const MAX_FETCH_CONCURRENCY = 5;
+
+interface ResolvedFileResult {
+  buffer: Buffer | null;
+  fileName?: string;
+  url?: string;
+  error?: string;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms (${label})`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+async function resolveBufferFromUrl(url?: string | null, fileName?: string | null): Promise<ResolvedFileResult> {
+  const label = fileName || url || 'unknown';
+  if (!url) {
+    return { buffer: null, fileName: fileName || undefined, error: 'Missing file URL' };
+  }
 
   // Case 1: Data URL
   if (url.startsWith('data:')) {
@@ -183,75 +229,89 @@ async function resolveBufferFromUrl(url?: string | null, fileName?: string | nul
     if (parts.length > 1) {
       try {
         const base64Content = parts[1].trim();
-        return Buffer.from(base64Content, 'base64');
-      } catch (e) {
-        console.error('Base64 decode error:', e);
+        return { buffer: Buffer.from(base64Content, 'base64'), fileName: fileName || undefined, url };
+      } catch (e: any) {
+        return { buffer: null, fileName: fileName || undefined, url, error: `Base64 decode error: ${e?.message || e}` };
       }
     }
-    return null;
+    return { buffer: null, fileName: fileName || undefined, url, error: 'Invalid data URL' };
   }
 
   // Case 2: /api/upload/[fileId]
   const fileId = extractFileId(url);
   if (fileId) {
-    const stored = getFileFromStore(fileId);
+    const stored = await withTimeout(getFileFromStoreAsync(fileId), PER_FILE_TIMEOUT_MS, label);
     if (stored?.buffer) {
-      return stored.buffer;
+      return { buffer: stored.buffer, fileName: fileName || stored.fileName, url };
     }
+    return { buffer: null, fileName: fileName || undefined, url, error: `Stored file ${fileId} not found` };
   }
 
   // Case 3b: Vercel Blob URL — use @vercel/blob get() with OIDC (same auth as /api/blob-proxy)
   if (url.includes('.blob.vercel-storage.com') || url.includes('.vercel-storage.com')) {
-    try {
-      const oidcToken = process.env.VERCEL_OIDC_TOKEN;
-      const result = await blobGet(url, {
-        access: 'private',
-        ...(oidcToken ? { oidcToken } : {}),
-        ...(process.env.BLOB_STORE_ID ? { storeId: process.env.BLOB_STORE_ID } : {}),
-      });
-      if (result && result.stream) {
-        // Convert ReadableStream to Buffer
-        const reader = result.stream.getReader();
-        const chunks: Uint8Array[] = [];
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) chunks.push(value);
-        }
-        const totalLength = chunks.reduce((sum, c) => sum + c.length, 0);
-        const merged = new Uint8Array(totalLength);
-        let offset = 0;
-        for (const chunk of chunks) {
-          merged.set(chunk, offset);
-          offset += chunk.length;
-        }
-        return Buffer.from(merged);
-      }
-      console.error(`Blob get() returned no stream for ${url}`);
-    } catch (e) {
-      console.error(`Blob get() error for ${url}:`, e);
+    const oidcToken = process.env.VERCEL_OIDC_TOKEN;
+    const rwToken = process.env.BLOB_READ_WRITE_TOKEN;
+    if (!oidcToken && !rwToken) {
+      return {
+        buffer: null,
+        fileName: fileName || undefined,
+        url,
+        error: 'Private Blob access token (VERCEL_OIDC_TOKEN or BLOB_READ_WRITE_TOKEN) is not configured in this environment',
+      };
     }
-    return null;
+    try {
+      const buf = await withTimeout(
+        (async () => {
+          const result = await blobGet(url, {
+            access: 'private',
+            ...(oidcToken ? { oidcToken } : {}),
+            ...(process.env.BLOB_STORE_ID ? { storeId: process.env.BLOB_STORE_ID } : {}),
+          });
+          if (!result || !result.stream) {
+            throw new Error('Blob get() returned no stream');
+          }
+          const reader = result.stream.getReader();
+          const chunks: Uint8Array[] = [];
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) chunks.push(value);
+          }
+          const totalLength = chunks.reduce((sum, c) => sum + c.length, 0);
+          const merged = new Uint8Array(totalLength);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.length;
+          }
+          return Buffer.from(merged);
+        })(),
+        PER_FILE_TIMEOUT_MS,
+        label
+      );
+      return { buffer: buf, fileName: fileName || undefined, url };
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      console.error(`Blob get() error for ${url}:`, msg);
+      return { buffer: null, fileName: fileName || undefined, url, error: msg };
+    }
   }
 
-  // Case 3: Public or disk path
+  // Case 3: Public disk path (scoped to public/ to avoid whole-project tracing)
   try {
     const cleanUrl = url.replace(/^\/+/, '');
-    const publicPath = path.join(process.cwd(), 'public', cleanUrl);
+    const publicPath = path.join(/*turbopackIgnore: true*/ process.cwd(), 'public', cleanUrl);
     if (fs.existsSync(publicPath) && fs.statSync(publicPath).isFile()) {
-      return fs.readFileSync(publicPath);
+      return { buffer: fs.readFileSync(publicPath), fileName: fileName || undefined, url };
     }
-    const rootPath = path.join(process.cwd(), cleanUrl);
-    if (fs.existsSync(rootPath) && fs.statSync(rootPath).isFile()) {
-      return fs.readFileSync(rootPath);
-    }
-  } catch (e) {}
+  } catch (e: any) {
+    return { buffer: null, fileName: fileName || undefined, url, error: e?.message || 'Disk read failed' };
+  }
 
-  return null;
+  return { buffer: null, fileName: fileName || undefined, url, error: 'Unsupported or missing file path' };
 }
 
-async function getUploadedBuffers(item: any, subsObj: any): Promise<Array<{ buffer: Buffer; fileName?: string }>> {
-  const results: Array<{ buffer: Buffer; fileName?: string }> = [];
+function collectUniqueEntries(item: any, subsObj: any): Array<{ key: string; url?: string; fileName?: string }> {
   const entries: Array<{ url?: string; fileName?: string }> = [];
 
   const addEntry = (url?: string, fileName?: string) => {
@@ -316,18 +376,14 @@ async function getUploadedBuffers(item: any, subsObj: any): Promise<Array<{ buff
   }
 
   const seenUrls = new Set<string>();
+  const uniqueEntries: Array<{ key: string; url?: string; fileName?: string }> = [];
   for (const e of entries) {
     const key = `${e.url || ''}__${e.fileName || ''}`;
     if (seenUrls.has(key)) continue;
     seenUrls.add(key);
-
-    const buf = await resolveBufferFromUrl(e.url, e.fileName);
-    if (buf) {
-      results.push({ buffer: buf, fileName: e.fileName });
-    }
+    uniqueEntries.push({ key, ...e });
   }
-
-  return results;
+  return uniqueEntries;
 }
 
 async function appendBufferToDoc(mergedDoc: PDFDocument, buf: Buffer, fileName?: string): Promise<boolean> {
@@ -434,16 +490,10 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
       content: docContent
     };
     const chunkPdf = pdfmake.createPdf(docDef);
-    const chunkBuffer: Buffer = await new Promise((resolve, reject) => {
-      try {
-        chunkPdf.getBuffer((buf: Buffer) => {
-          if (buf && buf.length > 0) resolve(buf);
-          else reject(new Error('pdfmake getBuffer returned empty buffer'));
-        });
-      } catch (err) {
-        reject(err);
-      }
-    });
+    const chunkBuffer: Buffer = await chunkPdf.getBuffer();
+    if (!chunkBuffer || chunkBuffer.length === 0) {
+      throw new Error('pdfmake getBuffer returned empty buffer');
+    }
     const chunkLoaded = await PDFDocument.load(chunkBuffer);
     const copiedPages = await mergedDoc.copyPages(chunkLoaded, Array.from({ length: chunkLoaded.getPageCount() }, (_, i) => i));
     copiedPages.forEach((p) => mergedDoc.addPage(p));
@@ -458,7 +508,7 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
     return successAny;
   }
 
-  function buildMissingNotice(itemName: string, fileName?: string) {
+  function buildMissingNotice(itemName: string, fileName?: string, failureReason?: string) {
     return [
       {
         margin: [0, 20, 0, 0],
@@ -470,10 +520,10 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
                 fillColor: '#fff5f5',
                 margin: [15, 20, 15, 20],
                 stack: [
-                  { text: '⚠️ File Not Available', bold: true, fontSize: 12, color: '#c53030', alignment: 'center', margin: [0, 0, 0, 6] },
+                  { text: '⚠️ File Could Not Be Retrieved', bold: true, fontSize: 12, color: '#c53030', alignment: 'center', margin: [0, 0, 0, 6] },
                   { text: fileName ? `File: ${fileName}` : itemName, bold: true, fontSize: 10, color: '#2d3748', alignment: 'center', margin: [0, 0, 0, 6] },
-                  { text: 'The uploaded file could not be retrieved from the server (possibly lost during a server restart).', fontSize: 9, color: '#718096', alignment: 'center', margin: [0, 0, 0, 4] },
-                  { text: 'Please re-upload this file from the Course File checklist.', fontSize: 9, bold: true, color: '#2b6cb0', alignment: 'center' }
+                  { text: failureReason ? `Reason: ${failureReason}` : 'The uploaded file could not be retrieved from storage.', fontSize: 9, color: '#718096', alignment: 'center', margin: [0, 0, 0, 4] },
+                  { text: 'Please verify or re-upload this file from the Course File checklist.', fontSize: 9, bold: true, color: '#2b6cb0', alignment: 'center' }
                 ]
               }
             ]
@@ -544,12 +594,57 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
     }
   };
 
-  // 2. PROCESS EACH CHECKLIST ITEM SEQUENTIALLY
-  for (const item of CHECKLIST_ITEMS) {
+  // Collect all unique file entries across all 19 items and fetch in one bounded pool (max 5 concurrent)
+  const itemEntriesList = CHECKLIST_ITEMS.map((item) => {
     const db = dbi(item.index);
     const sb = subs(item.index);
-    const uploadedBuffers = await getUploadedBuffers(db, sb);
-    const isUploaded = Boolean(db?.status === 'UPLOADED' || db?.fileName || db?.fileUrl || db?.sharedFileUrl || uploadedBuffers.length > 0);
+    return { item, db, sb, entries: collectUniqueEntries(db, sb) };
+  });
+
+  const globalEntryMap = new Map<string, { url?: string; fileName?: string }>();
+  for (const { entries } of itemEntriesList) {
+    for (const e of entries) {
+      if (!globalEntryMap.has(e.key)) {
+        globalEntryMap.set(e.key, { url: e.url, fileName: e.fileName });
+      }
+    }
+  }
+
+  const resolvedMap = new Map<string, ResolvedFileResult>();
+  const globalEntries = Array.from(globalEntryMap.entries());
+  const resolvedAll = await mapWithConcurrency(
+    globalEntries,
+    MAX_FETCH_CONCURRENCY,
+    async ([key, entry]) => [key, await resolveBufferFromUrl(entry.url, entry.fileName)] as const
+  );
+  for (const [key, res] of resolvedAll) {
+    resolvedMap.set(key, res);
+  }
+
+  const prefetchedItems = itemEntriesList.map(({ item, db, sb, entries }) => {
+    const uploadedBuffers: Array<{ buffer: Buffer; fileName?: string }> = [];
+    const failedFiles: Array<{ fileName?: string; url?: string; reason: string }> = [];
+    for (const e of entries) {
+      const res = resolvedMap.get(e.key);
+      if (res?.buffer) {
+        uploadedBuffers.push({ buffer: res.buffer, fileName: res.fileName });
+      } else {
+        failedFiles.push({
+          fileName: e.fileName,
+          url: e.url,
+          reason: res?.error || 'Failed to retrieve file',
+        });
+      }
+    }
+    return { item, db, sb, uploadedBuffers, failedFiles };
+  });
+
+  // 2. PROCESS EACH CHECKLIST ITEM SEQUENTIALLY FOR PAGE ORDERING
+  for (const { item, db, sb, uploadedBuffers, failedFiles } of prefetchedItems) {
+    if (failedFiles.length > 0) {
+      console.warn(`[merged-pdf] Item #${item.index} (${item.name}) had ${failedFiles.length} failed file(s):`, failedFiles);
+    }
+    const isUploaded = Boolean(db?.status === 'UPLOADED' || db?.fileName || db?.fileUrl || db?.sharedFileUrl || uploadedBuffers.length > 0 || failedFiles.length > 0);
 
     const itemDividerContent: any[] = [
       {
@@ -1161,12 +1256,32 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
         await flushPendingPdfMake();
         await appendRawBuffers(uploadedBuffers);
       }
+      if (failedFiles.length > 0) {
+        for (const ff of failedFiles) {
+          pendingPdfMakeContent.push(...buildMissingNotice(item.name, ff.fileName || db?.fileName || sb?.fileName, ff.reason));
+        }
+      }
     } else if (isUploaded) {
       if (uploadedBuffers.length > 0) {
         pendingPdfMakeContent.push(...itemDividerContent);
         await flushPendingPdfMake();
         await appendRawBuffers(uploadedBuffers);
+        if (failedFiles.length > 0) {
+          pendingPdfMakeContent.push(
+            { text: '', pageBreak: 'before' },
+            buildPageHeader(schoolName, hasLogo, hasSchoolLogo),
+            {
+              text: `${item.index}. ${item.name.toUpperCase()} — MISSING ATTACHMENTS`,
+              fontSize: 12,
+              bold: true,
+              decoration: 'underline',
+              margin: [0, 0, 0, 14]
+            },
+            ...failedFiles.flatMap((ff) => buildMissingNotice(item.name, ff.fileName || db?.fileName || sb?.fileName, ff.reason))
+          );
+        }
       } else {
+        const failureSummary = failedFiles.map((f) => `${f.fileName || 'file'}: ${f.reason}`).join('; ');
         pendingPdfMakeContent.push(
           ...itemDividerContent,
           { text: '', pageBreak: 'before' },
@@ -1178,7 +1293,7 @@ export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any
             decoration: 'underline',
             margin: [0, 0, 0, 14]
           },
-          ...buildMissingNotice(item.name, db?.fileName || sb?.fileName)
+          ...buildMissingNotice(item.name, db?.fileName || sb?.fileName, failureSummary || undefined)
         );
       }
     } else {
