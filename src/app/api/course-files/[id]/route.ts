@@ -215,7 +215,7 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
     const schoolCode = normalizeSchoolCode(subject?.school || courseFile.school);
     const [callerUser, subjectSharedDocs, schoolSharedDocs] = await Promise.all([
       getUserById(payload.userId),
-      targetSubjectId ? getSubjectSharedDocuments(targetSubjectId) : Promise.resolve([]),
+      targetSubjectId ? getSubjectSharedDocuments(targetSubjectId, subject) : Promise.resolve([]),
       schoolCode ? getSchoolSharedDocuments(schoolCode) : Promise.resolve([])
     ]);
     const callerName: string | null = callerUser?.name || faculty?.name || null;

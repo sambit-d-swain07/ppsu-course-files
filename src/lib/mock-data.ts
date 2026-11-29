@@ -54,14 +54,91 @@ export async function getUserById(id: string) {
   return user ? toUser(user) : null;
 }
 
+const courseFileListSelect = {
+  id: true,
+  courseCode: true,
+  courseTitle: true,
+  semester: true,
+  academicYear: true,
+  progress: true,
+  status: true,
+  facultyId: true,
+  facultyName: true,
+  department: true,
+  school: true,
+  division: true,
+  subjectId: true,
+  createdAt: true,
+  lastUpdated: true,
+  facultySignatureName: true,
+  facultySignatureUrl: true,
+  facultySignedAt: true,
+  facultyConfirmed: true,
+  reviewerSignatureName: true,
+  reviewerSignatureUrl: true,
+  reviewerSignedAt: true,
+  reviewerConfirmed: true,
+  totalScore: true,
+  rating: true,
+  coordinatorRemarks: true,
+  generatedReportPath: true,
+  faculty: {
+    select: {
+      id: true,
+      name: true,
+      employeeId: true,
+      department: true,
+      school: true,
+      assignedCoordinatorId: true
+    }
+  },
+  checklistItems: {
+    select: {
+      itemIndex: true,
+      status: true,
+      fileName: true,
+      fileUrl: true,
+      subItemsJson: true
+    }
+  },
+  labSubmissions: {
+    select: {
+      batch: true,
+      itemIndex: true,
+      status: true,
+      fileName: true,
+      fileUrl: true,
+      subItemsJson: true
+    }
+  },
+  subject: {
+    select: {
+      id: true,
+      subjectCode: true,
+      subjectName: true,
+      division: true,
+      semester: true,
+      academicYear: true,
+      school: true,
+      courseCoordinatorId: true,
+      courseTeacherId: true,
+      labTeacherAId: true,
+      labTeacherBId: true,
+      labTeacherCId: true,
+      evaluatorId: true,
+      courseCoordinator: {
+        select: { id: true, name: true, email: true, department: true }
+      },
+      evaluator: {
+        select: { id: true, name: true, email: true, department: true }
+      }
+    }
+  }
+} as const;
+
 export async function getCourseFiles() {
   const rawFiles = await prisma.courseFile.findMany({
-    include: {
-      faculty: true,
-      checklistItems: true,
-      labSubmissions: true,
-      subject: { include: { ...subjectInclude, sharedDocuments: true } }
-    },
+    select: courseFileListSelect,
     orderBy: { lastUpdated: 'desc' }
   });
   return attachCourseFileProgress(rawFiles);
@@ -87,7 +164,7 @@ export async function getCourseFileById(id: string) {
 }
 
 export async function getCourseFilesByFacultyId(facultyId: string) {
-  // Step 1: find all subjects this faculty is directly teaching — 1 query
+  // Step 1: find all subjects this faculty is directly teaching — 1 query (minimal fields)
   const subjects = await prisma.subject.findMany({
     where: {
       OR: [
@@ -96,6 +173,17 @@ export async function getCourseFilesByFacultyId(facultyId: string) {
         { labTeacherBId: facultyId },
         { labTeacherCId: facultyId }
       ]
+    },
+    select: {
+      id: true,
+      subjectCode: true,
+      subjectName: true,
+      department: true,
+      school: true,
+      division: true,
+      semester: true,
+      academicYear: true,
+      courseTeacherId: true
     }
   });
 
@@ -131,7 +219,7 @@ export async function getCourseFilesByFacultyId(facultyId: string) {
     }
   }
 
-  // Step 4: final fetch with all includes — strictly direct teaching assignments
+  // Step 4: final fetch with selective projection — strictly direct teaching assignments
   const rawFiles = await prisma.courseFile.findMany({
     where: {
       OR: [
@@ -139,12 +227,7 @@ export async function getCourseFilesByFacultyId(facultyId: string) {
         { subject: { OR: [{ courseTeacherId: facultyId }, { labTeacherAId: facultyId }, { labTeacherBId: facultyId }, { labTeacherCId: facultyId }] } }
       ]
     },
-    include: {
-      faculty: true,
-      checklistItems: true,
-      labSubmissions: true,
-      subject: { include: { ...subjectInclude, sharedDocuments: true } }
-    },
+    select: courseFileListSelect,
     orderBy: { lastUpdated: 'desc' }
   });
   return attachCourseFileProgress(rawFiles);
@@ -173,12 +256,7 @@ export async function getCourseFilesForCoordinator(coordinatorId: string) {
         { subjectId: null, faculty: { assignedCoordinatorId: coordinatorId } }
       ]
     },
-    include: {
-      faculty: true,
-      checklistItems: true,
-      labSubmissions: true,
-      subject: { include: { ...subjectInclude, sharedDocuments: true } }
-    },
+    select: courseFileListSelect,
     orderBy: { lastUpdated: 'desc' }
   });
   return attachCourseFileProgress(rawFiles);
@@ -408,8 +486,23 @@ export async function getLabSubmissions(courseFileId: string) {
 
 export const SHARED_COORDINATOR_ITEM_INDICES = [1, 3, 5, 6, 7, 10, 11, 12, 15, 18];
 
-export async function getSubjectSharedDocuments(subjectId: string) {
-  const subject = await prisma.subject.findUnique({
+const sharedDocSelect = {
+  id: true,
+  subjectId: true,
+  itemIndex: true,
+  status: true,
+  fileName: true,
+  fileUrl: true,
+  subItemsJson: true,
+  createdAt: true,
+  updatedAt: true
+} as const;
+
+export async function getSubjectSharedDocuments(
+  subjectId: string,
+  knownSubject?: { subjectCode: string; academicYear: string; semester: string } | null
+) {
+  const subject = knownSubject ?? await prisma.subject.findUnique({
     where: { id: subjectId },
     select: { subjectCode: true, academicYear: true, semester: true }
   });
@@ -417,6 +510,7 @@ export async function getSubjectSharedDocuments(subjectId: string) {
   if (!subject) {
     return prisma.subjectSharedDocument.findMany({
       where: { subjectId },
+      select: sharedDocSelect,
       orderBy: { itemIndex: 'asc' }
     });
   }
@@ -435,6 +529,7 @@ export async function getSubjectSharedDocuments(subjectId: string) {
 
   const docs = await prisma.subjectSharedDocument.findMany({
     where: { subjectId: { in: siblingIds } },
+    select: sharedDocSelect,
     orderBy: [{ itemIndex: 'asc' }, { updatedAt: 'desc' }]
   });
 
@@ -450,6 +545,72 @@ export async function getSubjectSharedDocuments(subjectId: string) {
   }
 
   return Array.from(map.values()).sort((a, b) => a.itemIndex - b.itemIndex);
+}
+
+export async function getSubjectSharedDocumentsBatch(
+  subjects: Array<{ id: string; subjectCode: string; academicYear: string; semester: string }>
+): Promise<Map<string, any[]>> {
+  const result = new Map<string, any[]>();
+  if (!subjects.length) return result;
+
+  const uniqueTuplesMap = new Map<string, { subjectCode: string; academicYear: string; semester: string }>();
+  for (const s of subjects) {
+    const key = `${s.subjectCode}__${s.academicYear}__${s.semester}`;
+    if (!uniqueTuplesMap.has(key)) {
+      uniqueTuplesMap.set(key, {
+        subjectCode: s.subjectCode,
+        academicYear: s.academicYear,
+        semester: s.semester
+      });
+    }
+  }
+
+  const allSiblings = await prisma.subject.findMany({
+    where: { OR: Array.from(uniqueTuplesMap.values()) },
+    select: { id: true, subjectCode: true, academicYear: true, semester: true }
+  });
+
+  const groupIdsByTuple = new Map<string, string[]>();
+  const allSubjectIds = new Set<string>(subjects.map(s => s.id));
+  for (const sib of allSiblings) {
+    allSubjectIds.add(sib.id);
+    const key = `${sib.subjectCode}__${sib.academicYear}__${sib.semester}`;
+    const list = groupIdsByTuple.get(key) || [];
+    list.push(sib.id);
+    groupIdsByTuple.set(key, list);
+  }
+
+  const allDocs = allSubjectIds.size > 0
+    ? await prisma.subjectSharedDocument.findMany({
+        where: { subjectId: { in: Array.from(allSubjectIds) } },
+        select: sharedDocSelect,
+        orderBy: [{ itemIndex: 'asc' }, { updatedAt: 'desc' }]
+      })
+    : [];
+
+  const docsBySubjectId = new Map<string, any[]>();
+  for (const doc of allDocs) {
+    const list = docsBySubjectId.get(doc.subjectId) || [];
+    list.push(doc);
+    docsBySubjectId.set(doc.subjectId, list);
+  }
+
+  for (const s of subjects) {
+    const key = `${s.subjectCode}__${s.academicYear}__${s.semester}`;
+    const siblingIds = groupIdsByTuple.get(key) || [s.id];
+    const map = new Map<number, any>();
+    for (const sid of siblingIds) {
+      for (const doc of docsBySubjectId.get(sid) || []) {
+        const existing = map.get(doc.itemIndex);
+        if (!existing || doc.subjectId === s.id) {
+          map.set(doc.itemIndex, doc);
+        }
+      }
+    }
+    result.set(s.id, Array.from(map.values()).sort((a, b) => a.itemIndex - b.itemIndex));
+  }
+
+  return result;
 }
 
 export async function getSchoolSharedDocuments(school?: string | null) {
@@ -906,7 +1067,7 @@ export async function getMergedChecklistItems(courseFileId: string) {
   const [items, submissions] = await Promise.all([getChecklistItemsByCourseFileId(courseFileId), getLabSubmissions(courseFileId)]);
   const subject = await getSubjectForCourseFile(courseFileId);
   const cf = await getCourseFileById(courseFileId);
-  const sharedDocs = subject?.id ? await getSubjectSharedDocuments(subject.id) : [];
+  const sharedDocs = subject?.id ? await getSubjectSharedDocuments(subject.id, subject) : [];
   const schoolCode = normalizeSchoolCode(subject?.school || cf?.school);
   const schoolSharedDocs = schoolCode ? await getSchoolSharedDocuments(schoolCode) : [];
   return mergeChecklistItemsInMemory(items, submissions, subject, sharedDocs, schoolSharedDocs);
@@ -972,29 +1133,31 @@ export async function getChecklistItemsByCourseFileId(courseFileId: string) {
 export async function attachCourseFileProgress(courseFiles: any[]) {
   if (!courseFiles || courseFiles.length === 0) return courseFiles;
 
-  // Fetch school shared docs once (no N+1)
-  const schoolSharedDocs = await prisma.schoolSharedDocument.findMany();
-
-  // Collect unique subjectIds so we can resolve sibling-aware shared docs in parallel
-  const uniqueSubjectIds = [...new Set(
-    courseFiles.map((cf: any) => cf.subjectId || cf.subject?.id).filter(Boolean)
+  const schools = [...new Set(
+    courseFiles.map((cf: any) => normalizeSchoolCode(cf.subject?.school || cf.school)).filter(Boolean)
   )] as string[];
 
-  // Fetch sibling-aware shared docs for every subject in one parallel round-trip.
-  // getSubjectSharedDocuments already deduplicates across sibling divisions, matching
-  // the same logic used by GET /api/course-files/[id] — this is the single source of truth.
-  const sharedDocsBySubjectId = new Map<string, any[]>();
-  await Promise.all(
-    uniqueSubjectIds.map(async (subjectId) => {
-      const docs = await getSubjectSharedDocuments(subjectId);
-      sharedDocsBySubjectId.set(subjectId, docs);
-    })
-  );
+  const subjectMap = new Map<string, { id: string; subjectCode: string; academicYear: string; semester: string }>();
+  for (const cf of courseFiles) {
+    const sub = cf.subject;
+    if (sub?.id && sub.subjectCode && sub.academicYear && sub.semester) {
+      subjectMap.set(sub.id, {
+        id: sub.id,
+        subjectCode: sub.subjectCode,
+        academicYear: sub.academicYear,
+        semester: sub.semester
+      });
+    }
+  }
+
+  const [schoolSharedDocs, sharedDocsBySubjectId] = await Promise.all([
+    getSchoolSharedDocumentsForSchools(schools),
+    getSubjectSharedDocumentsBatch(Array.from(subjectMap.values()))
+  ]);
 
   return courseFiles.map((cf: any) => {
     const subjectId = cf.subjectId || cf.subject?.id;
     const schoolCode = normalizeSchoolCode(cf.subject?.school || cf.school);
-    // Use sibling-aware shared docs (same as single-file detail API path)
     const subjectShared = subjectId ? (sharedDocsBySubjectId.get(subjectId) || []) : [];
     const schoolShared = schoolSharedDocs.filter((d: any) => d.school === schoolCode);
 

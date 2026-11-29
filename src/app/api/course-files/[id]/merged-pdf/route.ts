@@ -40,8 +40,10 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
 
     const targetSubjectId = subject?.id || courseFile.subjectId;
     const schoolCode = normalizeSchoolCode(subject?.school || courseFile.school);
-    const subjectSharedDocs = targetSubjectId ? await getSubjectSharedDocuments(targetSubjectId) : [];
-    const schoolSharedDocs = schoolCode ? await getSchoolSharedDocuments(schoolCode) : [];
+    const [subjectSharedDocs, schoolSharedDocs] = await Promise.all([
+      targetSubjectId ? getSubjectSharedDocuments(targetSubjectId, subject) : Promise.resolve([]),
+      schoolCode ? getSchoolSharedDocuments(schoolCode) : Promise.resolve([])
+    ]);
     const checklist = mergeChecklistItemsInMemory(
       courseFile.checklistItems || [],
       courseFile.labSubmissions || [],
