@@ -226,9 +226,9 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
         if ([4, 8].includes(itemIndex)) {
           const mergedItem = mergedChecklist.find((item: any) => item.itemIndex === itemIndex);
           const filteredItem = filterItemStudentsByBatch(mergedItem, labBatch);
-          if (itemIndex === 8 && submission) {
+          if (itemIndex === 8) {
             const baseParsed = parseSubItems(filteredItem);
-            const submissionParsed = parseSubItems(submission);
+            const submissionParsed = submission ? parseSubItems(submission) : {};
             const criteria = Array.isArray(submissionParsed.criteria) && submissionParsed.criteria.length
               ? submissionParsed.criteria
               : baseParsed.criteria;
@@ -237,12 +237,28 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
               const existing = storedById.get(student.studentId || student.id || student.enrolmentNumber) || {};
               return { ...student, ...existing, batch: labBatch };
             });
+            const batchSectionFiles =
+              (submissionParsed.sectionFiles && typeof submissionParsed.sectionFiles === 'object'
+                ? submissionParsed.sectionFiles
+                : null) ||
+              (baseParsed.sectionFilesByBatch?.[labBatch] && typeof baseParsed.sectionFilesByBatch[labBatch] === 'object'
+                ? baseParsed.sectionFilesByBatch[labBatch]
+                : {});
+            const { sectionFilesByBatch: _omitByBatch, sectionFiles: _omitFlat, ...cleanBaseParsed } = baseParsed;
             return {
               ...filteredItem,
-              ...submission,
+              ...(submission || {}),
               itemIndex,
               batch: labBatch,
-              subItemsJson: JSON.stringify({ ...baseParsed, ...submissionParsed, criteria, students, batch: labBatch, filteredByBatch: true })
+              subItemsJson: JSON.stringify({
+                ...cleanBaseParsed,
+                ...submissionParsed,
+                sectionFiles: batchSectionFiles,
+                criteria,
+                students,
+                batch: labBatch,
+                filteredByBatch: true,
+              })
             };
           }
           if (submission) {

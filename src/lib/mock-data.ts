@@ -1016,8 +1016,32 @@ export function mergeChecklistItemsInMemory(items: any[], submissions: any[], su
         }
       });
 
+      // Merge per-batch sectionFiles (A, B, C) while preserving any legacy flat sectionFiles untouched
+      const sectionFilesByBatch: Record<string, Record<string, any>> = {};
+      if (existingSubItems.sectionFilesByBatch && typeof existingSubItems.sectionFilesByBatch === 'object') {
+        for (const [bKey, bFiles] of Object.entries(existingSubItems.sectionFilesByBatch)) {
+          if (bFiles && typeof bFiles === 'object') {
+            sectionFilesByBatch[bKey] = { ...(bFiles as Record<string, any>) };
+          }
+        }
+      }
+      related.forEach((sub: any) => {
+        if (!sub?.subItemsJson) return;
+        try {
+          const parsedSub = JSON.parse(sub.subItemsJson);
+          if (parsedSub?.sectionFiles && typeof parsedSub.sectionFiles === 'object') {
+            const bKey = String(sub.batch || parsedSub.batch || 'A').toUpperCase().trim();
+            sectionFilesByBatch[bKey] = {
+              ...(sectionFilesByBatch[bKey] || {}),
+              ...parsedSub.sectionFiles,
+            };
+          }
+        } catch {}
+      });
+
       subItemsJson = JSON.stringify({
         ...existingSubItems,
+        sectionFilesByBatch,
         students: mergedStudents,
         merged: true
       });
@@ -1177,7 +1201,7 @@ export async function attachCourseFileProgress(courseFiles: any[]) {
   });
 }
 
-async function syncCourseFileProgress(tx: any, courseFileId: string) {
+export async function syncCourseFileProgress(tx: any, courseFileId: string) {
   const cf = await tx.courseFile.findUnique({
     where: { id: courseFileId },
     include: {

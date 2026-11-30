@@ -136,6 +136,14 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       .catch(() => {});
   }, []);
   const saveTimeoutsRef = useRef<Record<number, NodeJS.Timeout>>({});
+  const saveSeqRef = useRef<Record<number, number>>({});
+  const inFlightSavesRef = useRef<Record<number, Promise<boolean> | null>>({});
+  const lastFailedSaveRef = useRef<{ itemIndex: number; subs: any; status: string } | null>(null);
+  const [rubricSaveStatus, setRubricSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [lastSavedTime, setLastSavedTime] = useState<string>('');
+  const [rubricSaveError, setRubricSaveError] = useState<string>('');
+  const [rubricInvalidErrors, setRubricInvalidErrors] = useState<Record<string, string>>({});
+  const [ctUploadBatch, setCtUploadBatch] = useState<'A' | 'B' | 'C'>('A');
   // Refs that always hold the latest rows — needed so debounced save callbacks
   // don't capture stale closures and overwrite marks the user just typed.
   const item8RowsRef = useRef<any[]>([]);
@@ -621,7 +629,28 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     const targetRow = item8Rows.find(r => r.studentId === studentId || r.id === studentId);
     if (targetRow && !isRowEditableByCurrentFaculty(targetRow.batch)) return;
 
-    const numVal = Math.max(0, Number(value) || 0);
+    const rawStr = value === null || value === undefined ? '' : String(value).trim();
+    const maxCap = pKey ? 10 : ((field === 'esePerformance' || field === 'eseExternalViva') ? 30 : 20);
+    const errKey = `${studentId}:${pKey || field}`;
+
+    let isValid = true;
+    let parsedVal: number | '' = '';
+    if (rawStr !== '') {
+      const num = Number(rawStr);
+      if (Number.isNaN(num) || num < 0 || num > maxCap) {
+        isValid = false;
+        parsedVal = value;
+      } else {
+        parsedVal = num;
+      }
+    }
+
+    setRubricInvalidErrors((prev) => {
+      const next = { ...prev };
+      if (!isValid) next[errKey] = `Enter 0-${maxCap}`;
+      else delete next[errKey];
+      return next;
+    });
 
     setItem8Rows(prev => {
       const updated = prev.map(row => {
@@ -629,24 +658,46 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         if (!isRowEditableByCurrentFaculty(row.batch)) return row;
         if (pKey) {
           const practicals = { ...(row.practicals || {}) };
-          practicals[pKey] = Math.min(10, numVal);
+          practicals[pKey] = parsedVal;
           return { ...row, practicals };
         } else {
-          const maxCap = (field === 'esePerformance' || field === 'eseExternalViva') ? 30 : 20;
-          return { ...row, [field]: Math.min(maxCap, numVal) };
+          return { ...row, [field]: parsedVal };
         }
       });
       item8RowsRef.current = updated;
+      if (!isValid) {
+        if (saveTimeoutsRef.current[8]) {
+          clearTimeout(saveTimeoutsRef.current[8]);
+          delete saveTimeoutsRef.current[8];
+        }
+        return updated;
+      }
       if (saveTimeoutsRef.current[8]) clearTimeout(saveTimeoutsRef.current[8]);
+      setRubricSaveStatus('saving');
+      setRubricSaveError('');
       saveTimeoutsRef.current[8] = setTimeout(() => {
+        delete saveTimeoutsRef.current[8];
         const subs = getSubItems(8) || {};
         subs.numPracticals = numPracticals;
         subs.students = item8RowsRef.current;
         saveStructuredItem(8, subs, 'UPLOADED');
-      }, 500);
+      }, 1000);
       return updated;
     });
   }, [isLocked, numPracticals, item8Rows, isRowEditableByCurrentFaculty]);
+
+  const handleItem8StudentBlur = useCallback(() => {
+    if (isLocked) return;
+    if (Object.keys(rubricInvalidErrors).length > 0) return;
+    if (saveTimeoutsRef.current[8]) {
+      clearTimeout(saveTimeoutsRef.current[8]);
+      delete saveTimeoutsRef.current[8];
+      const subs = getSubItems(8) || {};
+      subs.numPracticals = numPracticals;
+      subs.students = item8RowsRef.current;
+      saveStructuredItem(8, subs, 'UPLOADED');
+    }
+  }, [isLocked, numPracticals, rubricInvalidErrors]);
 
   const handleNumPracticalsChange = useCallback((val: number) => {
     if (isLocked || access.mode === 'LAB_BATCH') return;
@@ -827,17 +878,32 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     return result;
   };
 
-  const handleItem8SectionFileUpload = async (sectionKey: 'sec21' | 'sec22' | 'sec23' | 'sec31' | 'sec32' | 'main', file?: File) => {
+  const handleItem8SectionFileUpload = async (
+    sectionKey: 'sec21' | 'sec22' | 'sec23' | 'sec31' | 'sec32' | 'main',
+    file?: File,
+    targetBatch?: 'A' | 'B' | 'C'
+  ) => {
     if (isLocked) return;
     const subs = getSubItems(8) || {};
-    const sectionFiles = subs.sectionFiles || {};
+    const resolvedBatch: 'A' | 'B' | 'C' =
+      access?.mode === 'LAB_BATCH'
+        ? ((String(access?.batch || 'A').toUpperCase().trim() as 'A' | 'B' | 'C') || 'A')
+        : (targetBatch || ctUploadBatch || 'A');
 
     if (!file) {
-      delete sectionFiles[sectionKey];
-      if (sectionKey === 'main') {
-        subs.file = null;
+      if (access?.mode === 'LAB_BATCH') {
+        const sectionFiles = { ...(subs.sectionFiles || {}) };
+        delete sectionFiles[sectionKey];
+        if (sectionKey === 'main') subs.file = null;
+        await saveStructuredItem(8, { ...subs, sectionFiles, numPracticals, students: item8RowsRef.current }, 'UPLOADED');
+      } else {
+        const sectionFilesByBatch = { ...(subs.sectionFilesByBatch || {}) };
+        sectionFilesByBatch[resolvedBatch] = {
+          ...(sectionFilesByBatch[resolvedBatch] || {}),
+          [sectionKey]: null,
+        };
+        await saveStructuredItem(8, { ...subs, sectionFilesByBatch, numPracticals, students: item8RowsRef.current }, 'UPLOADED');
       }
-      await saveStructuredItem(8, { ...subs, sectionFiles, numPracticals, students: item8RowsRef.current }, 'UPLOADED');
       return;
     }
 
@@ -848,92 +914,121 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       return;
     }
 
+    // Parse & validate CSV BEFORE uploading or saving so cross-batch CSVs are rejected cleanly
+    let parsedNewRows: any[] | null = null;
+    const isCsvFile = file.name.toLowerCase().endsWith('.csv') || file.type.includes('csv') || file.type.includes('text/plain');
+    if (isCsvFile && sectionKey !== 'main') {
+      const text = await file.text();
+      const rawLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (rawLines.length > 1) {
+        const header = parseCsvLine(rawLines[0]).map(c => c.toLowerCase());
+        const enrolIdx = header.findIndex(h => h.includes('enrol') || h.includes('roll') || h.includes('id'));
+        const nameIdx = header.findIndex(h => h.includes('name'));
+        const batchIdx = header.findIndex(h => h === 'batch' || h.includes('batch'));
+
+        if (enrolIdx !== -1 || nameIdx !== -1) {
+          const rejectedRows: string[] = [];
+          const matchedEntries = new Map<string, string[]>();
+
+          rawLines.slice(1).forEach((l, lineOffset) => {
+            const cols = parseCsvLine(l);
+            const csvEnrol = enrolIdx !== -1 ? String(cols[enrolIdx] || '').trim() : '';
+            const csvName = nameIdx !== -1 ? String(cols[nameIdx] || '').trim() : '';
+            const csvBatchRaw = batchIdx !== -1 ? String(cols[batchIdx] || '').toUpperCase().trim().replace(/^BATCH[-\s]*/i, '') : '';
+
+            const normCsvEnrol = csvEnrol.toLowerCase().replace(/[^a-z0-9]/gi, '');
+            const normCsvName = csvName.toLowerCase();
+
+            const matchedStudent = item8Rows.find((row) => {
+              const rowEnrol = String(row.enrolmentNumber || '').toLowerCase().trim().replace(/[^a-z0-9]/gi, '');
+              if (normCsvEnrol && rowEnrol && normCsvEnrol === rowEnrol) return true;
+              const rowName = String(row.name || '').toLowerCase().trim();
+              if (normCsvName && rowName && normCsvName === rowName) return true;
+              return false;
+            });
+
+            const effectiveBatch = matchedStudent
+              ? String(matchedStudent.batch || 'A').toUpperCase().trim()
+              : (csvBatchRaw || '');
+
+            if (effectiveBatch && (effectiveBatch !== resolvedBatch || !isRowEditableByCurrentFaculty(effectiveBatch))) {
+              rejectedRows.push(
+                `Row ${lineOffset + 2}: ${csvEnrol || csvName || 'Unknown'} (Batch ${effectiveBatch})`
+              );
+            } else if (matchedStudent) {
+              matchedEntries.set(matchedStudent.studentId, cols);
+            }
+          });
+
+          if (rejectedRows.length > 0) {
+            const previewList = rejectedRows.slice(0, 8).join('; ');
+            const extra = rejectedRows.length > 8 ? ` (+${rejectedRows.length - 8} more)` : '';
+            setActionError(
+              `CSV rejected: contains ${rejectedRows.length} row(s) from other batches. Only Batch ${resolvedBatch} rows are allowed. Offending rows: ${previewList}${extra}`
+            );
+            return;
+          }
+
+          if (matchedEntries.size > 0) {
+            parsedNewRows = item8Rows.map((row) => {
+              const cols = matchedEntries.get(row.studentId);
+              if (!cols || !isRowEditableByCurrentFaculty(row.batch)) return row;
+              const updatedRow = { ...row };
+              header.forEach((h, idx) => {
+                const rawVal = cols[idx];
+                if (rawVal === undefined || rawVal === '') return;
+                const val = Number(rawVal);
+                if (Number.isNaN(val)) return;
+
+                if (/^p\d+$/i.test(h)) {
+                  const pNum = h.toUpperCase();
+                  updatedRow.practicals = { ...(updatedRow.practicals || {}), [pNum]: Math.min(10, Math.max(0, val)) };
+                } else if ((h.includes('viva') && (h.includes('int') || sectionKey === 'sec23')) || sectionKey === 'sec23') {
+                  updatedRow.internalViva = Math.min(20, Math.max(0, val));
+                } else if (((h.includes('perf') || h.includes('quiz')) && (h.includes('ese') || sectionKey === 'sec31')) || sectionKey === 'sec31') {
+                  updatedRow.esePerformance = Math.min(30, Math.max(0, val));
+                } else if ((h.includes('ext') && (h.includes('viva') || sectionKey === 'sec32')) || sectionKey === 'sec32') {
+                  updatedRow.eseExternalViva = Math.min(30, Math.max(0, val));
+                }
+              });
+              return updatedRow;
+            });
+          }
+        }
+      }
+    }
+
     setIsUploadingOverlay(true);
     setUploadOverlayMessage(`Uploading ${file.name}...`);
     try {
       const fileUrl = await uploadToBlob(file);
-      sectionFiles[sectionKey] = {
+      const uploadedMeta = {
         fileName: file.name,
         fileUrl,
-        uploadDate: new Date().toISOString().split('T')[0]
+        uploadDate: new Date().toISOString().split('T')[0],
+        batch: resolvedBatch,
       };
-      if (sectionKey === 'main') {
-        subs.file = { fileName: file.name, fileUrl };
+
+      if (parsedNewRows) {
+        setItem8Rows(parsedNewRows);
+        item8RowsRef.current = parsedNewRows;
+        subs.students = parsedNewRows;
+        setActionSuccess(`Batch ${resolvedBatch} CSV parsed successfully! Rubric marks populated into table.`);
       }
 
-      // Auto-parse if CSV
-      if (file.name.toLowerCase().endsWith('.csv') || file.type.includes('csv') || file.type.includes('text/plain')) {
-        try {
-          const text = await file.text();
-          const rawLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-          if (rawLines.length > 1) {
-            const header = parseCsvLine(rawLines[0]).map(c => c.toLowerCase());
-            const enrolIdx = header.findIndex(h => h.includes('enrol') || h.includes('roll') || h.includes('id'));
-            const nameIdx = header.findIndex(h => h.includes('name'));
-
-            if (enrolIdx !== -1 || nameIdx !== -1) {
-              let updated = false;
-              const newRows = item8Rows.map(row => {
-                if (!isRowEditableByCurrentFaculty(row.batch)) return row;
-
-                const matchLine = rawLines.slice(1).find(l => {
-                  const cols = parseCsvLine(l);
-                  if (enrolIdx !== -1 && cols[enrolIdx]) {
-                    const csvEnrol = cols[enrolIdx].toLowerCase().trim().replace(/[^a-z0-9]/gi, '');
-                    const rowEnrol = String(row.enrolmentNumber || '').toLowerCase().trim().replace(/[^a-z0-9]/gi, '');
-                    if (csvEnrol && rowEnrol && csvEnrol === rowEnrol) return true;
-                  }
-                  if (nameIdx !== -1 && cols[nameIdx]) {
-                    const csvName = cols[nameIdx].toLowerCase().trim();
-                    const rowName = String(row.name || '').toLowerCase().trim();
-                    if (csvName && rowName && csvName === rowName) return true;
-                  }
-                  return false;
-                });
-
-                if (!matchLine) return row;
-                const cols = parseCsvLine(matchLine);
-                const updatedRow = { ...row };
-
-                header.forEach((h, idx) => {
-                  const rawVal = cols[idx];
-                  if (rawVal === undefined || rawVal === '') return;
-                  const val = Number(rawVal);
-                  if (isNaN(val)) return;
-
-                  if (/^p\d+$/i.test(h)) {
-                    const pNum = h.toUpperCase();
-                    updatedRow.practicals = { ...(updatedRow.practicals || {}), [pNum]: Math.min(10, Math.max(0, val)) };
-                    updated = true;
-                  } else if ((h.includes('viva') && (h.includes('int') || sectionKey === 'sec23')) || sectionKey === 'sec23') {
-                    updatedRow.internalViva = Math.min(20, Math.max(0, val));
-                    updated = true;
-                  } else if (((h.includes('perf') || h.includes('quiz')) && (h.includes('ese') || sectionKey === 'sec31')) || sectionKey === 'sec31') {
-                    updatedRow.esePerformance = Math.min(30, Math.max(0, val));
-                    updated = true;
-                  } else if ((h.includes('ext') && (h.includes('viva') || sectionKey === 'sec32')) || sectionKey === 'sec32') {
-                    updatedRow.eseExternalViva = Math.min(30, Math.max(0, val));
-                    updated = true;
-                  }
-                });
-
-                return updatedRow;
-              });
-
-              if (updated) {
-                setItem8Rows(newRows);
-                item8RowsRef.current = newRows;
-                subs.students = newRows;
-                setActionSuccess(`CSV parsed successfully! Rubric marks populated into table.`);
-              }
-            }
-          }
-        } catch (err: any) {
-          console.error('CSV Parse Error:', err);
-        }
+      if (access?.mode === 'LAB_BATCH') {
+        const sectionFiles = { ...(subs.sectionFiles || {}), [sectionKey]: uploadedMeta };
+        if (sectionKey === 'main') subs.file = { fileName: file.name, fileUrl };
+        await saveStructuredItem(8, { ...subs, sectionFiles, numPracticals, students: item8RowsRef.current }, 'UPLOADED');
+      } else {
+        const sectionFilesByBatch = { ...(subs.sectionFilesByBatch || {}) };
+        sectionFilesByBatch[resolvedBatch] = {
+          ...(sectionFilesByBatch[resolvedBatch] || {}),
+          [sectionKey]: uploadedMeta,
+        };
+        if (sectionKey === 'main') subs.file = { fileName: file.name, fileUrl };
+        await saveStructuredItem(8, { ...subs, sectionFilesByBatch, numPracticals, students: item8RowsRef.current }, 'UPLOADED');
       }
-
-      await saveStructuredItem(8, { ...subs, sectionFiles, numPracticals, students: item8RowsRef.current }, 'UPLOADED');
     } catch (err: any) {
       setActionError(err.message || 'Upload failed');
     } finally {
@@ -1531,8 +1626,9 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       clearTimeout(saveTimeoutsRef.current[itemIndex]);
     }
     saveTimeoutsRef.current[itemIndex] = setTimeout(() => {
+      delete saveTimeoutsRef.current[itemIndex];
       saveStructuredItem(itemIndex, subs, status);
-    }, 600);
+    }, 1000);
   };
 
   const handleManualStudentFieldChange = (itemIndex: number, studentId: string, field: 'name' | 'enrolmentNumber', value: string) => {
@@ -1562,27 +1658,77 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     }
   };
 
-  const saveStructuredItem = async (itemIndex: number, subs: any, status = 'UPLOADED') => {
+  const saveStructuredItem = async (itemIndex: number, subs: any, status = 'UPLOADED'): Promise<boolean> => {
     if (access?.mode === 'LAB_BATCH' && !LAB_TEACHER_EDITABLE_ITEM_INDICES.includes(itemIndex)) {
-      return;
+      return false;
     }
-    try {
-      const res = await fetch(`/api/checklist/${courseFileId}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ itemIndex, status, fileName: subs.file?.fileName || `${itemIndex}-structured-data.json`, subItemsJson: JSON.stringify(subs) })
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || `Server responded with ${res.status}`);
+    const seq = (saveSeqRef.current[itemIndex] || 0) + 1;
+    saveSeqRef.current[itemIndex] = seq;
+    if (itemIndex === 8) {
+      setRubricSaveStatus('saving');
+      setRubricSaveError('');
+      lastFailedSaveRef.current = null;
+    }
+
+    const runSave = async (): Promise<boolean> => {
+      try {
+        const res = await fetch(`/api/checklist/${courseFileId}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemIndex,
+            status,
+            fileName: subs.file?.fileName || `${itemIndex}-structured-data.json`,
+            subItemsJson: JSON.stringify(subs),
+          }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `Server responded with ${res.status}`);
+        }
+        // Only apply response state if no newer edit/save has been queued
+        if (saveSeqRef.current[itemIndex] === seq) {
+          setChecklist((prev) =>
+            prev.map((item) =>
+              item.itemIndex === itemIndex
+                ? { ...item, status, subItemsJson: JSON.stringify(subs), fileName: subs.file?.fileName }
+                : item
+            )
+          );
+          if (itemIndex === 8 && !saveTimeoutsRef.current[8]) {
+            const nowStr = new Date().toLocaleTimeString('en-US', {
+              hour: 'numeric',
+              minute: '2-digit',
+            });
+            setLastSavedTime(nowStr);
+            setRubricSaveStatus('saved');
+            setRubricSaveError('');
+          }
+        }
+        return true;
+      } catch (err: any) {
+        console.error(`Save error for item ${itemIndex}:`, err);
+        if (itemIndex === 8) {
+          lastFailedSaveRef.current = { itemIndex, subs, status };
+          setRubricSaveStatus('error');
+          setRubricSaveError(err.message || 'Save error');
+        } else {
+          setActionError(`Failed to save marks for Item #${itemIndex}: ${err.message || 'Save error'}`);
+        }
+        return false;
+      } finally {
+        if (inFlightSavesRef.current[itemIndex] === promise) {
+          inFlightSavesRef.current[itemIndex] = null;
+        }
       }
-      setChecklist((prev) => prev.map((item) => item.itemIndex === itemIndex ? { ...item, status, subItemsJson: JSON.stringify(subs), fileName: subs.file?.fileName } : item));
-    } catch (err: any) {
-      console.error(`Save error for item ${itemIndex}:`, err);
-      setActionError(`Failed to save marks for Item #${itemIndex}: ${err.message || 'Save error'}`);
-    }
+    };
+
+    const promise = runSave();
+    inFlightSavesRef.current[itemIndex] = promise;
+    return promise;
   };
 
-  const flushSaveItem = useCallback((itemIndex: number) => {
+  const flushSaveItem = useCallback(async (itemIndex: number): Promise<boolean> => {
     if (saveTimeoutsRef.current[itemIndex]) {
       clearTimeout(saveTimeoutsRef.current[itemIndex]);
       delete saveTimeoutsRef.current[itemIndex];
@@ -1591,26 +1737,42 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       const subs = getSubItems(itemIndex) || {};
       if (latestRows && latestRows.length) subs.students = latestRows;
       if (latestCriteria && latestCriteria.length) subs.criteria = latestCriteria;
-      saveStructuredItem(itemIndex, subs, 'UPLOADED');
+      return await saveStructuredItem(itemIndex, subs, 'UPLOADED');
     }
-  }, [saveStructuredItem]);
+    if (inFlightSavesRef.current[itemIndex]) {
+      return await inFlightSavesRef.current[itemIndex]!;
+    }
+    return true;
+  }, []);
 
-  const flushAllPendingSaves = useCallback(() => {
-    Object.keys(saveTimeoutsRef.current).forEach((key) => {
-      flushSaveItem(Number(key));
-    });
+  const flushAllPendingSaves = useCallback(async (): Promise<boolean> => {
+    const keys = Array.from(
+      new Set([
+        ...Object.keys(saveTimeoutsRef.current),
+        ...Object.keys(inFlightSavesRef.current).filter((k) => Boolean(inFlightSavesRef.current[Number(k)])),
+      ])
+    );
+    const results = await Promise.all(keys.map((k) => flushSaveItem(Number(k))));
+    return results.every(Boolean);
   }, [flushSaveItem]);
 
   useEffect(() => {
-    const handleBeforeUnload = () => {
-      flushAllPendingSaves();
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const hasPending =
+        rubricSaveStatus === 'saving' ||
+        rubricSaveStatus === 'error' ||
+        Object.keys(saveTimeoutsRef.current).length > 0 ||
+        Object.keys(rubricInvalidErrors).length > 0;
+      if (hasPending) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      flushAllPendingSaves();
     };
-  }, [flushAllPendingSaves]);
+  }, [rubricSaveStatus, rubricInvalidErrors]);
 
   const handleStructuredFileUpload = async (itemIndex: number, file?: File) => {
     if (isLocked) return;
@@ -1709,6 +1871,14 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
 
   const handleLabTeacherSubmit = async () => {
     if (isLocked || submitLoading) return;
+    if (Object.keys(rubricInvalidErrors).length > 0) {
+      setActionError('Please fix all invalid marks before submitting.');
+      return;
+    }
+    if (rubricSaveStatus === 'error') {
+      setActionError('Some marks failed to save. Please retry saving before submitting.');
+      return;
+    }
     if (!labTeacherDeclared) {
       setActionError('Please confirm the mandatory checklist declaration checkbox.');
       return;
@@ -1716,10 +1886,23 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     setSubmitLoading(true);
     setActionError(''); setActionSuccess('');
     try {
+      const flushed = await flushAllPendingSaves();
+      if (!flushed) {
+        setActionError('Failed to save pending rubric changes. Please retry before submitting.');
+        setSubmitLoading(false);
+        return;
+      }
       const allowedItems = LAB_TEACHER_EDITABLE_ITEM_INDICES;
       for (const idx of allowedItems) {
         const subs = getSubItems(idx) || {};
-        await saveStructuredItem(idx, subs, 'SUBMITTED');
+        if (idx === 8 && item8RowsRef.current.length > 0) {
+          subs.numPracticals = numPracticals;
+          subs.students = item8RowsRef.current;
+        }
+        const ok = await saveStructuredItem(idx, subs, 'SUBMITTED');
+        if (!ok) {
+          throw new Error(`Failed to submit Item #${idx}`);
+        }
       }
       setActionSuccess(`Batch ${access.batch} lab data submitted successfully to Course Teacher!`);
       fetchData();
@@ -3124,6 +3307,15 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
       return;
     }
 
+    if (Object.keys(rubricInvalidErrors).length > 0) {
+      setActionError('Please fix all invalid marks before submitting.');
+      return;
+    }
+    if (rubricSaveStatus === 'error') {
+      setActionError('Some marks failed to save. Please retry saving before submitting.');
+      return;
+    }
+
     if (!facultyConfirmed) {
       setActionError('Please confirm the mandatory checklist declaration checkbox.');
       return;
@@ -3131,6 +3323,12 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
 
     setSubmitLoading(true); setActionError(''); setActionSuccess('');
     try {
+      const flushed = await flushAllPendingSaves();
+      if (!flushed) {
+        setActionError('Failed to save pending rubric changes. Please retry before submitting.');
+        setSubmitLoading(false);
+        return;
+      }
       const res = await fetch(`/api/course-files/${courseFileId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -3152,6 +3350,113 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
   // Use the pre-scoped list: lab teachers only see their allowed items; CT and others see all
   const visibleChecklistItems = scopedChecklistItems;
 
+  const renderItem8SectionFileControls = (
+    subs: any,
+    sectionKey: 'sec21' | 'sec22' | 'sec23' | 'sec31' | 'sec32',
+    titleLabel: string,
+    templateButton?: React.ReactNode
+  ) => {
+    const isLabOnly = access?.mode === 'LAB_BATCH';
+    const targetBatch: 'A' | 'B' | 'C' = isLabOnly
+      ? ((String(access?.batch || 'A').toUpperCase().trim() as 'A' | 'B' | 'C') || 'A')
+      : ctUploadBatch;
+    const secFile = isLabOnly
+      ? subs.sectionFiles?.[sectionKey]
+      : subs.sectionFilesByBatch?.[targetBatch]?.[sectionKey];
+    const legacyFlatFile = !isLabOnly ? subs.sectionFiles?.[sectionKey] : null;
+    const canEditTargetBatch = !isLocked && isRowEditableByCurrentFaculty(targetBatch);
+
+    return (
+      <div className="d-flex align-items-center gap-2 flex-wrap">
+        {!isLabOnly && (
+          <div className="btn-group btn-group-sm" role="group" aria-label="Select batch for CSV upload">
+            {(['A', 'B', 'C'] as const).map((b) => (
+              <button
+                key={b}
+                type="button"
+                className={`btn btn-sm py-0 px-1 ${ctUploadBatch === b ? 'btn-primary' : 'btn-outline-secondary'}`}
+                style={{ fontSize: 10 }}
+                onClick={() => setCtUploadBatch(b)}
+              >
+                B{b}
+              </button>
+            ))}
+          </div>
+        )}
+        {secFile?.fileName ? (
+          <div className="d-flex align-items-center gap-1 small">
+            <span className="text-success fw-semibold font-mono-ppsu" style={{ fontSize: 10 }}>
+              ✓ {!isLabOnly ? `[B${targetBatch}] ` : ''}{secFile.fileName}
+            </span>
+            <Button
+              size="sm"
+              variant="outline-info"
+              style={{ fontSize: 9, padding: '1px 5px' }}
+              onClick={() => setViewingDoc({ title: `${titleLabel} (Batch ${targetBatch})`, fileName: secFile.fileName, fileUrl: secFile.fileUrl })}
+            >
+              View
+            </Button>
+            {canEditTargetBatch && (
+              <>
+                <label className="btn btn-outline-secondary btn-sm p-0 px-1 m-0" style={{ fontSize: 9 }}>
+                  Replace
+                  <input
+                    type="file"
+                    className="d-none"
+                    accept=".csv,.pdf"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleItem8SectionFileUpload(sectionKey, f, targetBatch);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                </label>
+                <Button
+                  size="sm"
+                  variant="outline-danger"
+                  style={{ fontSize: 9, padding: '1px 5px' }}
+                  onClick={() => handleItem8SectionFileUpload(sectionKey, undefined, targetBatch)}
+                >
+                  Remove
+                </Button>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="d-flex align-items-center gap-1">
+            {templateButton}
+            {canEditTargetBatch && (
+              <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
+                Upload CSV / PDF {!isLabOnly ? `(Batch ${targetBatch})` : ''}
+                <input
+                  type="file"
+                  className="d-none"
+                  accept=".csv,.pdf"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleItem8SectionFileUpload(sectionKey, f, targetBatch);
+                    e.currentTarget.value = '';
+                  }}
+                />
+              </label>
+            )}
+          </div>
+        )}
+        {legacyFlatFile?.fileName && (
+          <Button
+            size="sm"
+            variant="outline-secondary"
+            style={{ fontSize: 9, padding: '1px 5px' }}
+            onClick={() => setViewingDoc({ title: `${titleLabel} (Legacy/Shared)`, fileName: legacyFlatFile.fileName, fileUrl: legacyFlatFile.fileUrl })}
+            title={`Existing shared upload: ${legacyFlatFile.fileName}`}
+          >
+            Legacy: {legacyFlatFile.fileName}
+          </Button>
+        )}
+      </div>
+    );
+  };
+
   if (loading) return (
     <div className="d-flex justify-content-center py-5">
       <Spinner animation="border" style={{ color: 'var(--ppsu-primary)' }} />
@@ -3163,6 +3468,72 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
   return (
     <div>
       <UploadLoadingOverlay isUploading={isUploadingOverlay} message={uploadOverlayMessage} progress={uploadProgress} />
+      {rubricSaveStatus !== 'idle' && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            bottom: '16px',
+            right: '20px',
+            zIndex: 1030,
+            backgroundColor: '#ffffff',
+            border: `1px solid ${rubricSaveStatus === 'error' ? 'var(--ppsu-danger-text)' : 'var(--ppsu-border)'}`,
+            borderRadius: '6px',
+            padding: '6px 12px',
+            fontSize: '13px',
+            fontWeight: 600,
+            color:
+              rubricSaveStatus === 'error'
+                ? 'var(--ppsu-danger-text)'
+                : rubricSaveStatus === 'saved'
+                ? 'var(--ppsu-success-text)'
+                : 'var(--ppsu-primary)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          {rubricSaveStatus === 'saving' && (
+            <>
+              <Spinner animation="border" size="sm" style={{ width: '13px', height: '13px' }} />
+              <span>Saving...</span>
+            </>
+          )}
+          {rubricSaveStatus === 'saved' && (
+            <>
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+              <span>All changes saved{lastSavedTime ? ` at ${lastSavedTime}` : ''}</span>
+            </>
+          )}
+          {rubricSaveStatus === 'error' && (
+            <>
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+              </svg>
+              <span>Not saved.</span>
+              <button
+                type="button"
+                className="btn btn-link p-0"
+                style={{ fontSize: '13px', fontWeight: 600, color: 'var(--ppsu-primary)' }}
+                onClick={() => {
+                  const failed = lastFailedSaveRef.current;
+                  if (failed) {
+                    saveStructuredItem(failed.itemIndex, failed.subs, failed.status);
+                  } else {
+                    flushAllPendingSaves();
+                  }
+                }}
+                title={rubricSaveError}
+              >
+                Retry
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {/* Top Header Bar */}
       <div className="d-flex align-items-center justify-content-between mb-4 flex-wrap gap-2">
         <button
@@ -3706,50 +4077,20 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               <h6 className="fw-bold text-secondary small mb-0">
                                 2.1 Practical Marks Table (Out of 10 per Practical) (Term Work)
                               </h6>
-                              {(() => {
-                                const secFile = subs.sectionFiles?.sec21;
-                                return (
-                                  <div className="d-flex align-items-center gap-1.5">
-                                    {secFile?.fileName ? (
-                                      <div className="d-flex align-items-center gap-1 small">
-                                        <span className="text-success fw-semibold font-mono-ppsu" style={{ fontSize: 10 }}>✓ {secFile.fileName}</span>
-                                        <Button size="sm" variant="outline-info" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => setViewingDoc({ title: '2.1 Practical Marks', fileName: secFile.fileName, fileUrl: secFile.fileUrl })}>
-                                          👁️ View
-                                        </Button>
-                                        {!isLocked && (
-                                          <>
-                                            <label className="btn btn-outline-secondary btn-sm p-0 px-1 m-0" style={{ fontSize: 9 }}>
-                                              Replace
-                                              <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec21', f); e.currentTarget.value = ''; }} />
-                                            </label>
-                                            <Button size="sm" variant="outline-danger" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => handleItem8SectionFileUpload('sec21', undefined)}>
-                                              Remove
-                                            </Button>
-                                          </>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <div className="d-flex align-items-center gap-1">
-                                        <Button
-                                          size="sm"
-                                          variant="outline-success"
-                                          style={{ fontSize: 9, padding: '1px 5px' }}
-                                          onClick={handleDownloadLabCsvTemplate}
-                                          title={`Download Lab Marks Template CSV (P1-P${numPracticals})`}
-                                        >
-                                          ⬇ Lab Template.csv
-                                        </Button>
-                                        {!isLocked && (
-                                          <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
-                                            Upload CSV / PDF
-                                            <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec21', f); e.currentTarget.value = ''; }} />
-                                          </label>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
+                              {renderItem8SectionFileControls(
+                                subs,
+                                'sec21',
+                                '2.1 Practical Marks',
+                                <Button
+                                  size="sm"
+                                  variant="outline-success"
+                                  style={{ fontSize: 9, padding: '1px 5px' }}
+                                  onClick={handleDownloadLabCsvTemplate}
+                                  title={`Download Lab Marks Template CSV (P1-P${numPracticals})`}
+                                >
+                                  ⬇ Lab Template.csv
+                                </Button>
+                              )}
                             </div>
                             <div className="table-responsive border rounded">
                               <Table bordered hover size="sm" className="small align-middle text-center mb-0">
@@ -3814,6 +4155,8 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
 
                                           {Array.from({ length: numPracticals }).map((_, i) => {
                                             const pKey = `P${i + 1}`;
+                                            const errKey = `${row.studentId}:${pKey}`;
+                                            const errMsg = rubricInvalidErrors[errKey];
                                             return (
                                               <td key={pKey}>
                                                 <Form.Control
@@ -3822,13 +4165,13 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                                   max={10}
                                                   step={0.5}
                                                   size="sm"
-                                                  className="text-center font-mono-ppsu px-1"
-                                                  value={row.practicals?.[pKey] ?? 0}
+                                                  className={`text-center font-mono-ppsu px-1 ${errMsg ? 'is-invalid' : ''}`}
+                                                  value={row.practicals?.[pKey] ?? ''}
                                                   disabled={!isRowEditable}
-                                                  onFocus={(e) => { if (Number(e.target.value) === 0) e.target.value = ''; }}
-                                                  onBlur={(e) => { if (e.target.value === '') { e.target.value = '0'; handleItem8StudentChange(row.studentId, '', 0, pKey); } }}
+                                                  onBlur={handleItem8StudentBlur}
                                                   onChange={(e) => handleItem8StudentChange(row.studentId, '', e.target.value, pKey)}
                                                 />
+                                                {errMsg && <div className="text-danger" style={{ fontSize: 10 }}>{errMsg}</div>}
                                               </td>
                                             );
                                           })}
@@ -3864,39 +4207,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               </h6>
                               <div className="d-flex align-items-center gap-2">
                                 <span className="badge bg-secondary">Auto-Calculated from Avg of 20 (Max 5 per criterion)</span>
-                                {(() => {
-                                  const secFile = subs.sectionFiles?.sec22;
-                                  return (
-                                    <div className="d-flex align-items-center gap-1">
-                                      {secFile?.fileName ? (
-                                        <div className="d-flex align-items-center gap-1 small">
-                                          <span className="text-success fw-semibold font-mono-ppsu" style={{ fontSize: 10 }}>✓ {secFile.fileName}</span>
-                                          <Button size="sm" variant="outline-info" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => setViewingDoc({ title: '2.2 Practicals Breakdown', fileName: secFile.fileName, fileUrl: secFile.fileUrl })}>
-                                            👁️ View
-                                          </Button>
-                                          {!isLocked && (
-                                            <>
-                                              <label className="btn btn-outline-secondary btn-sm p-0 px-1 m-0" style={{ fontSize: 9 }}>
-                                                Replace
-                                                <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec22', f); e.currentTarget.value = ''; }} />
-                                              </label>
-                                              <Button size="sm" variant="outline-danger" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => handleItem8SectionFileUpload('sec22', undefined)}>
-                                                Remove
-                                              </Button>
-                                            </>
-                                          )}
-                                        </div>
-                                      ) : (
-                                        !isLocked && (
-                                          <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
-                                            Upload CSV / PDF
-                                            <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec22', f); e.currentTarget.value = ''; }} />
-                                          </label>
-                                        )
-                                      )}
-                                    </div>
-                                  );
-                                })()}
+                                {renderItem8SectionFileControls(subs, 'sec22', '2.2 Practicals Breakdown')}
                               </div>
                             </div>
                             <div className="table-responsive border rounded bg-white">
@@ -3941,50 +4252,20 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               <h6 className="fw-bold text-dark small mb-0">
                                 2.3 Internal Viva Evaluation & Auto-Breakdown (Score out of 20)
                               </h6>
-                              {(() => {
-                                const secFile = subs.sectionFiles?.sec23;
-                                return (
-                                  <div className="d-flex align-items-center gap-1">
-                                    {secFile?.fileName ? (
-                                      <div className="d-flex align-items-center gap-1 small">
-                                        <span className="text-success fw-semibold font-mono-ppsu" style={{ fontSize: 10 }}>✓ {secFile.fileName}</span>
-                                        <Button size="sm" variant="outline-info" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => setViewingDoc({ title: '2.3 Internal Viva', fileName: secFile.fileName, fileUrl: secFile.fileUrl })}>
-                                          👁️ View
-                                        </Button>
-                                        {!isLocked && (
-                                          <>
-                                            <label className="btn btn-outline-secondary btn-sm p-0 px-1 m-0" style={{ fontSize: 9 }}>
-                                              Replace
-                                              <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec23', f); e.currentTarget.value = ''; }} />
-                                            </label>
-                                            <Button size="sm" variant="outline-danger" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => handleItem8SectionFileUpload('sec23', undefined)}>
-                                              Remove
-                                            </Button>
-                                          </>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <div className="d-flex align-items-center gap-1">
-                                        <Button
-                                          size="sm"
-                                          variant="outline-success"
-                                          style={{ fontSize: 9, padding: '1px 5px' }}
-                                          onClick={handleDownloadVivaTemplate}
-                                          title="Download Internal Viva Template CSV"
-                                        >
-                                          ⬇ Viva Template.csv
-                                        </Button>
-                                        {!isLocked && (
-                                          <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
-                                            Upload CSV / PDF
-                                            <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec23', f); e.currentTarget.value = ''; }} />
-                                          </label>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
+                              {renderItem8SectionFileControls(
+                                subs,
+                                'sec23',
+                                '2.3 Internal Viva',
+                                <Button
+                                  size="sm"
+                                  variant="outline-success"
+                                  style={{ fontSize: 9, padding: '1px 5px' }}
+                                  onClick={handleDownloadVivaTemplate}
+                                  title="Download Internal Viva Template CSV"
+                                >
+                                  ⬇ Viva Template.csv
+                                </Button>
+                              )}
                             </div>
                             <div className="table-responsive border rounded bg-white shadow-sm">
                               <Table bordered size="sm" className="small align-middle text-center mb-0">
@@ -4028,13 +4309,17 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                             max={20}
                                             step={0.5}
                                             size="sm"
-                                            className="text-center font-mono-ppsu px-1"
-                                            value={currentVal}
+                                            className={`text-center font-mono-ppsu px-1 ${rubricInvalidErrors[`${row.studentId}:internalViva`] ? 'is-invalid' : ''}`}
+                                            value={row.internalViva ?? ''}
                                             disabled={!isRowEditable}
-                                            onFocus={(e) => { if (Number(e.target.value) === 0) e.target.value = ''; }}
-                                            onBlur={(e) => { if (e.target.value === '') { e.target.value = '0'; handleItem8StudentChange(row.studentId, 'internalViva', 0); } }}
+                                            onBlur={handleItem8StudentBlur}
                                             onChange={(e) => handleItem8StudentChange(row.studentId, 'internalViva', e.target.value)}
                                           />
+                                          {rubricInvalidErrors[`${row.studentId}:internalViva`] && (
+                                            <div className="text-danger" style={{ fontSize: 10 }}>
+                                              {rubricInvalidErrors[`${row.studentId}:internalViva`]}
+                                            </div>
+                                          )}
                                         </td>
                                         <td className="font-mono-ppsu">{bd.a}</td>
                                         <td className="font-mono-ppsu">{bd.b}</td>
@@ -4065,50 +4350,20 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               <h6 className="fw-bold text-dark small mb-0">
                                 3.1 Performance / Quiz Evaluation & Auto-Breakdown (Score out of 30)
                               </h6>
-                              {(() => {
-                                const secFile = subs.sectionFiles?.sec31;
-                                return (
-                                  <div className="d-flex align-items-center gap-1">
-                                    {secFile?.fileName ? (
-                                      <div className="d-flex align-items-center gap-1 small">
-                                        <span className="text-success fw-semibold font-mono-ppsu" style={{ fontSize: 10 }}>✓ {secFile.fileName}</span>
-                                        <Button size="sm" variant="outline-info" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => setViewingDoc({ title: '3.1 Performance / Quiz', fileName: secFile.fileName, fileUrl: secFile.fileUrl })}>
-                                          👁️ View
-                                        </Button>
-                                        {!isLocked && (
-                                          <>
-                                            <label className="btn btn-outline-secondary btn-sm p-0 px-1 m-0" style={{ fontSize: 9 }}>
-                                              Replace
-                                              <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec31', f); e.currentTarget.value = ''; }} />
-                                            </label>
-                                            <Button size="sm" variant="outline-danger" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => handleItem8SectionFileUpload('sec31', undefined)}>
-                                              Remove
-                                            </Button>
-                                          </>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <div className="d-flex align-items-center gap-1">
-                                        <Button
-                                          size="sm"
-                                          variant="outline-success"
-                                          style={{ fontSize: 9, padding: '1px 5px' }}
-                                          onClick={handleDownloadPerfQuizTemplate}
-                                          title="Download Perf/Quiz Template CSV"
-                                        >
-                                          ⬇ PerfQuiz Template.csv
-                                        </Button>
-                                        {!isLocked && (
-                                          <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
-                                            Upload CSV / PDF
-                                            <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec31', f); e.currentTarget.value = ''; }} />
-                                          </label>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
+                              {renderItem8SectionFileControls(
+                                subs,
+                                'sec31',
+                                '3.1 Performance / Quiz',
+                                <Button
+                                  size="sm"
+                                  variant="outline-success"
+                                  style={{ fontSize: 9, padding: '1px 5px' }}
+                                  onClick={handleDownloadPerfQuizTemplate}
+                                  title="Download Perf/Quiz Template CSV"
+                                >
+                                  ⬇ PerfQuiz Template.csv
+                                </Button>
+                              )}
                             </div>
                             <div className="table-responsive border rounded bg-white shadow-sm">
                               <Table bordered size="sm" className="small align-middle text-center mb-0">
@@ -4152,13 +4407,17 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                             max={30}
                                             step={0.5}
                                             size="sm"
-                                            className="text-center font-mono-ppsu px-1"
-                                            value={currentVal}
+                                            className={`text-center font-mono-ppsu px-1 ${rubricInvalidErrors[`${row.studentId}:esePerformance`] ? 'is-invalid' : ''}`}
+                                            value={row.esePerformance ?? ''}
                                             disabled={!isRowEditable}
-                                            onFocus={(e) => { if (Number(e.target.value) === 0) e.target.value = ''; }}
-                                            onBlur={(e) => { if (e.target.value === '') { e.target.value = '0'; handleItem8StudentChange(row.studentId, 'esePerformance', 0); } }}
+                                            onBlur={handleItem8StudentBlur}
                                             onChange={(e) => handleItem8StudentChange(row.studentId, 'esePerformance', e.target.value)}
                                           />
+                                          {rubricInvalidErrors[`${row.studentId}:esePerformance`] && (
+                                            <div className="text-danger" style={{ fontSize: 10 }}>
+                                              {rubricInvalidErrors[`${row.studentId}:esePerformance`]}
+                                            </div>
+                                          )}
                                         </td>
                                         <td className="font-mono-ppsu">{bd.a}</td>
                                         <td className="font-mono-ppsu">{bd.b}</td>
@@ -4179,50 +4438,20 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               <h6 className="fw-bold text-dark small mb-0">
                                 3.2 External Viva Evaluation & Auto-Breakdown (Score out of 30)
                               </h6>
-                              {(() => {
-                                const secFile = subs.sectionFiles?.sec32;
-                                return (
-                                  <div className="d-flex align-items-center gap-1">
-                                    {secFile?.fileName ? (
-                                      <div className="d-flex align-items-center gap-1 small">
-                                        <span className="text-success fw-semibold font-mono-ppsu" style={{ fontSize: 10 }}>✓ {secFile.fileName}</span>
-                                        <Button size="sm" variant="outline-info" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => setViewingDoc({ title: '3.2 External Viva', fileName: secFile.fileName, fileUrl: secFile.fileUrl })}>
-                                          👁️ View
-                                        </Button>
-                                        {!isLocked && (
-                                          <>
-                                            <label className="btn btn-outline-secondary btn-sm p-0 px-1 m-0" style={{ fontSize: 9 }}>
-                                              Replace
-                                              <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec32', f); e.currentTarget.value = ''; }} />
-                                            </label>
-                                            <Button size="sm" variant="outline-danger" style={{ fontSize: 9, padding: '1px 5px' }} onClick={() => handleItem8SectionFileUpload('sec32', undefined)}>
-                                              Remove
-                                            </Button>
-                                          </>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <div className="d-flex align-items-center gap-1">
-                                        <Button
-                                          size="sm"
-                                          variant="outline-success"
-                                          style={{ fontSize: 9, padding: '1px 5px' }}
-                                          onClick={handleDownloadExtVivaTemplate}
-                                          title="Download External Viva Template CSV"
-                                        >
-                                          ⬇ ExtViva Template.csv
-                                        </Button>
-                                        {!isLocked && (
-                                          <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
-                                            Upload CSV / PDF
-                                            <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleItem8SectionFileUpload('sec32', f); e.currentTarget.value = ''; }} />
-                                          </label>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
+                              {renderItem8SectionFileControls(
+                                subs,
+                                'sec32',
+                                '3.2 External Viva',
+                                <Button
+                                  size="sm"
+                                  variant="outline-success"
+                                  style={{ fontSize: 9, padding: '1px 5px' }}
+                                  onClick={handleDownloadExtVivaTemplate}
+                                  title="Download External Viva Template CSV"
+                                >
+                                  ⬇ ExtViva Template.csv
+                                </Button>
+                              )}
                             </div>
                             <div className="table-responsive border rounded bg-white shadow-sm">
                               <Table bordered size="sm" className="small align-middle text-center mb-0">
@@ -4266,13 +4495,17 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                             max={30}
                                             step={0.5}
                                             size="sm"
-                                            className="text-center font-mono-ppsu px-1"
-                                            value={currentVal}
+                                            className={`text-center font-mono-ppsu px-1 ${rubricInvalidErrors[`${row.studentId}:eseExternalViva`] ? 'is-invalid' : ''}`}
+                                            value={row.eseExternalViva ?? ''}
                                             disabled={!isRowEditable}
-                                            onFocus={(e) => { if (Number(e.target.value) === 0) e.target.value = ''; }}
-                                            onBlur={(e) => { if (e.target.value === '') { e.target.value = '0'; handleItem8StudentChange(row.studentId, 'eseExternalViva', 0); } }}
+                                            onBlur={handleItem8StudentBlur}
                                             onChange={(e) => handleItem8StudentChange(row.studentId, 'eseExternalViva', e.target.value)}
                                           />
+                                          {rubricInvalidErrors[`${row.studentId}:eseExternalViva`] && (
+                                            <div className="text-danger" style={{ fontSize: 10 }}>
+                                              {rubricInvalidErrors[`${row.studentId}:eseExternalViva`]}
+                                            </div>
+                                          )}
                                         </td>
                                         <td className="font-mono-ppsu">{bd.a}</td>
                                         <td className="font-mono-ppsu">{bd.b}</td>

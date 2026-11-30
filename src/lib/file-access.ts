@@ -151,6 +151,7 @@ export async function authorizeFileAccess(
     where: { OR: [...orUrlEquals('fileUrl'), ...orSubContains] },
     select: {
       itemIndex: true,
+      subItemsJson: true,
       courseFile: {
         select: {
           facultyId: true,
@@ -163,13 +164,28 @@ export async function authorizeFileAccess(
   if (checklistMatches.length > 0) {
     anyOwnerFound = true;
     for (const item of checklistMatches) {
+      let batchHint: string | null = null;
+      if (item.itemIndex === 8 && item.subItemsJson) {
+        try {
+          const parsed = JSON.parse(item.subItemsJson);
+          if (parsed?.sectionFilesByBatch && typeof parsed.sectionFilesByBatch === 'object') {
+            for (const [bKey, bMap] of Object.entries(parsed.sectionFilesByBatch)) {
+              const bJson = bMap ? JSON.stringify(bMap) : '';
+              if (bJson && searchTokens.some((t) => bJson.includes(t))) {
+                batchHint = bKey;
+                break;
+              }
+            }
+          }
+        } catch {}
+      }
       if (
         canAccessSubjectAsAssignedUser(
           user.userId,
           item.courseFile?.subject,
           item.courseFile?.faculty,
           item.courseFile?.facultyId,
-          { itemIndex: item.itemIndex }
+          { itemIndex: item.itemIndex, batch: batchHint }
         )
       ) {
         return { allowed: true };

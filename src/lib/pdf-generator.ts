@@ -406,6 +406,16 @@ function collectUniqueEntries(item: any, subsObj: any): Array<{ key: string; url
       });
     }
 
+    if (subsObj.sectionFilesByBatch && typeof subsObj.sectionFilesByBatch === 'object') {
+      Object.values(subsObj.sectionFilesByBatch).forEach((batchMap: any) => {
+        if (batchMap && typeof batchMap === 'object') {
+          Object.values(batchMap).forEach((sf: any) => {
+            if (sf) addEntry(sf.fileUrl || sf.url, sf.fileName || sf.name);
+          });
+        }
+      });
+    }
+
     if (Array.isArray(subsObj.batches)) {
       subsObj.batches.forEach((b: any) => {
         if (b) addEntry(b.fileUrl || b.url, b.fileName || b.name);

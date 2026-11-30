@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma, updateChecklistItem, updateChecklistItemsBatch, getCourseFileById, getSubjectForCourseFile, getLabBatchForUser, getLabSubmission, upsertLabSubmission, addNotification } from '@/lib/mock-data';
+import { prisma, updateChecklistItem, updateChecklistItemsBatch, getCourseFileById, getSubjectForCourseFile, getLabBatchForUser, getLabSubmission, upsertLabSubmission, addNotification, syncCourseFileProgress } from '@/lib/mock-data';
 import { verifyToken } from '@/lib/jwt';
 import { noStoreJson } from '@/lib/api-response';
 import { getSubjectRoles, canUserEditItem, canUserEditBatchData, getBatchOwnerInfo, LAB_ITEMS } from '@/lib/subject-access';
@@ -123,34 +123,104 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
 
     if (roles.accessLevel === 'LAB') {
       const primaryBatch = roles.ownedBatches[0] || 'A';
-      const lockedRow = await prisma.labChecklistSubmission.findFirst({
-        where: { courseFileId, batch: primaryBatch, status: 'SUBMITTED' },
-        select: { id: true },
-      });
-      if (lockedRow) {
-        return noStoreJson(
-          { error: `Batch ${primaryBatch} has already been submitted and is locked. An administrator must unlock it before you can edit or resubmit.` },
-          { status: 409 }
-        );
+
+      // Reject cross-batch sectionFiles writes if crafted in payload
+      if (subItemsJson) {
+        try {
+          const parsed = JSON.parse(subItemsJson);
+          if (parsed?.sectionFilesByBatch && typeof parsed.sectionFilesByBatch === 'object') {
+            for (const bKey of Object.keys(parsed.sectionFilesByBatch)) {
+              if (!roles.ownedBatches.includes(String(bKey).toUpperCase().trim())) {
+                return noStoreJson(
+                  { error: `Forbidden: You cannot modify Batch ${bKey} files.` },
+                  { status: 403 }
+                );
+              }
+            }
+          }
+        } catch {}
       }
 
-      let taggedSubItems = subItemsJson;
-      if (typeof taggedSubItems === 'string') {
-        try { taggedSubItems = JSON.stringify({ ...JSON.parse(taggedSubItems), batch: primaryBatch }); } catch (e) { taggedSubItems = JSON.stringify({ batch: primaryBatch }); }
-      } else if (taggedSubItems === undefined) {
-        const existing = await getLabSubmission(courseFileId, primaryBatch, numItem);
-        if (existing?.subItemsJson) {
-          try { taggedSubItems = JSON.stringify({ ...JSON.parse(existing.subItemsJson), batch: primaryBatch }); } catch (e) {}
+      const submission = await prisma.$transaction(async (tx) => {
+        // Row-lock any existing submission rows for this batch to serialize concurrent saves/submits
+        const lockedRows: Array<{ id: string; status: string; subItemsJson: string | null }> = await tx.$queryRawUnsafe(
+          'SELECT id, status, "subItemsJson" FROM "LabChecklistSubmission" WHERE "courseFileId" = $1 AND "batch" = $2 FOR UPDATE',
+          courseFileId,
+          primaryBatch
+        );
+
+        if (lockedRows.some((r) => r.status === 'SUBMITTED')) {
+          const err: any = new Error(
+            `Batch ${primaryBatch} has already been submitted and is locked. An administrator must unlock it before you can edit or resubmit.`
+          );
+          err.statusCode = 409;
+          throw err;
         }
+
+        const existingRow = await tx.labChecklistSubmission.findUnique({
+          where: { courseFileId_batch_itemIndex: { courseFileId, batch: primaryBatch, itemIndex: numItem } },
+        });
+
+        let taggedSubItems = subItemsJson;
+        if (typeof taggedSubItems === 'string') {
+          try {
+            const incomingObj = JSON.parse(taggedSubItems);
+            let existingObj: any = {};
+            if (existingRow?.subItemsJson) {
+              try { existingObj = JSON.parse(existingRow.subItemsJson); } catch {}
+            }
+            const mergedSectionFiles =
+              incomingObj.sectionFiles !== undefined
+                ? incomingObj.sectionFiles
+                : existingObj.sectionFiles;
+            const { sectionFilesByBatch: _omit, ...cleanIncoming } = incomingObj;
+            taggedSubItems = JSON.stringify({
+              ...existingObj,
+              ...cleanIncoming,
+              ...(mergedSectionFiles !== undefined ? { sectionFiles: mergedSectionFiles } : {}),
+              batch: primaryBatch,
+            });
+          } catch {
+            taggedSubItems = JSON.stringify({ batch: primaryBatch });
+          }
+        } else if (existingRow?.subItemsJson) {
+          try {
+            taggedSubItems = JSON.stringify({ ...JSON.parse(existingRow.subItemsJson), batch: primaryBatch });
+          } catch {}
+        }
+
+        const txUpdates: any = { ...updates };
+        if (taggedSubItems !== undefined) txUpdates.subItemsJson = taggedSubItems;
+
+        const needsRestore =
+          isStrippedInlineUrl(txUpdates.fileUrl) ||
+          (typeof txUpdates.subItemsJson === 'string' && txUpdates.subItemsJson.includes(INLINE_FILE_PREFIX));
+        const safeUpdates = needsRestore
+          ? restoreStrippedBase64Updates(txUpdates, existingRow)
+          : txUpdates;
+
+        return tx.labChecklistSubmission.upsert({
+          where: { courseFileId_batch_itemIndex: { courseFileId, batch: primaryBatch, itemIndex: numItem } },
+          create: {
+            courseFileId,
+            facultyId: payload.userId,
+            batch: primaryBatch,
+            itemIndex: numItem,
+            status: safeUpdates.status ?? 'UPLOADED',
+            ...safeUpdates,
+          },
+          update: safeUpdates,
+        });
+      }).catch((err: any) => {
+        if (err?.statusCode === 409) {
+          return { __conflictError: err.message };
+        }
+        throw err;
+      });
+
+      if ((submission as any)?.__conflictError) {
+        return noStoreJson({ error: (submission as any).__conflictError }, { status: 409 });
       }
-      if (taggedSubItems !== undefined) updates.subItemsJson = taggedSubItems;
-      const needsRestore =
-        isStrippedInlineUrl(updates.fileUrl) ||
-        (typeof updates.subItemsJson === 'string' && updates.subItemsJson.includes(INLINE_FILE_PREFIX));
-      const safeUpdates = needsRestore
-        ? restoreStrippedBase64Updates(updates, await getLabSubmission(courseFileId, primaryBatch, numItem))
-        : updates;
-      const submission = await upsertLabSubmission(courseFileId, payload.userId, primaryBatch, numItem, safeUpdates);
 
       // If this batch just finished submitting and the course file was moved to NEEDS_REVISION
       // by an Admin unlock from SUBMITTED/UNDER_REVIEW, return CourseFile.status to SUBMITTED
@@ -204,19 +274,90 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
       });
     }
 
-    const needsRestore =
-      isStrippedInlineUrl(updates.fileUrl) ||
-      (typeof updates.subItemsJson === 'string' && updates.subItemsJson.includes(INLINE_FILE_PREFIX));
-    const safeUpdates = needsRestore
-      ? restoreStrippedBase64Updates(
-          updates,
-          await prisma.checklistItem.findUnique({
-            where: { courseFileId_itemIndex: { courseFileId, itemIndex: numItem } },
-            select: { fileUrl: true, subItemsJson: true },
-          })
-        )
-      : updates;
-    const item = await updateChecklistItem(courseFileId, itemIndex, safeUpdates);
+    const item = await prisma.$transaction(async (tx) => {
+      const lockedItems: Array<{ id: string; fileUrl: string | null; subItemsJson: string | null }> = await tx.$queryRawUnsafe(
+        'SELECT id, "fileUrl", "subItemsJson" FROM "ChecklistItem" WHERE "courseFileId" = $1 AND "itemIndex" = $2 FOR UPDATE',
+        courseFileId,
+        numItem
+      );
+      const existingRow = lockedItems[0] || null;
+
+      const needsRestore =
+        isStrippedInlineUrl(updates.fileUrl) ||
+        (typeof updates.subItemsJson === 'string' && updates.subItemsJson.includes(INLINE_FILE_PREFIX));
+      const safeUpdates = needsRestore
+        ? restoreStrippedBase64Updates(updates, existingRow)
+        : { ...updates };
+
+      if (typeof safeUpdates.subItemsJson === 'string' && existingRow?.subItemsJson && [4, 7, 8, 9].includes(numItem)) {
+        try {
+          const existingObj = JSON.parse(existingRow.subItemsJson);
+          const incomingObj = JSON.parse(safeUpdates.subItemsJson);
+
+          // Merge per-batch sectionFilesByBatch without clobbering other batches or legacy flat sectionFiles
+          const mergedByBatch: Record<string, Record<string, any>> = {};
+          if (existingObj.sectionFilesByBatch && typeof existingObj.sectionFilesByBatch === 'object') {
+            for (const [bKey, bMap] of Object.entries(existingObj.sectionFilesByBatch)) {
+              if (bMap && typeof bMap === 'object') mergedByBatch[bKey] = { ...(bMap as Record<string, any>) };
+            }
+          }
+          if (incomingObj.sectionFilesByBatch && typeof incomingObj.sectionFilesByBatch === 'object') {
+            for (const [bKey, bMap] of Object.entries(incomingObj.sectionFilesByBatch)) {
+              if (bMap && typeof bMap === 'object') {
+                const nextMap = { ...(mergedByBatch[bKey] || {}) };
+                for (const [secKey, secVal] of Object.entries(bMap as Record<string, any>)) {
+                  if (secVal === null) delete nextMap[secKey];
+                  else if (secVal !== undefined) nextMap[secKey] = secVal;
+                }
+                mergedByBatch[bKey] = nextMap;
+              }
+            }
+          }
+
+          // Preserve locked lab batch students if Course Teacher saves Item 8
+          let mergedStudents = incomingObj.students;
+          if (Array.isArray(incomingObj.students) && Array.isArray(existingObj.students)) {
+            const submittedLabRows = await tx.labChecklistSubmission.findMany({
+              where: { courseFileId, itemIndex: numItem, status: 'SUBMITTED' },
+              select: { batch: true },
+            });
+            const lockedBatches = new Set(submittedLabRows.map((r) => String(r.batch).toUpperCase().trim()));
+            if (lockedBatches.size > 0) {
+              const existingById = new Map(
+                existingObj.students.map((s: any) => [s.studentId || s.id || s.enrolmentNumber, s])
+              );
+              mergedStudents = incomingObj.students.map((s: any) => {
+                const b = String(s.batch || 'A').toUpperCase().trim();
+                const id = s.studentId || s.id || s.enrolmentNumber;
+                if (lockedBatches.has(b) && id && existingById.has(id)) {
+                  return existingById.get(id);
+                }
+                return s;
+              });
+            }
+          }
+
+          const preservedLegacySectionFiles =
+            incomingObj.sectionFiles !== undefined ? incomingObj.sectionFiles : existingObj.sectionFiles;
+
+          safeUpdates.subItemsJson = JSON.stringify({
+            ...existingObj,
+            ...incomingObj,
+            ...(preservedLegacySectionFiles !== undefined ? { sectionFiles: preservedLegacySectionFiles } : {}),
+            ...(Object.keys(mergedByBatch).length > 0 ? { sectionFilesByBatch: mergedByBatch } : {}),
+            ...(mergedStudents !== undefined ? { students: mergedStudents } : {}),
+          });
+        } catch {}
+      }
+
+      const upserted = await tx.checklistItem.upsert({
+        where: { courseFileId_itemIndex: { courseFileId, itemIndex: numItem } },
+        create: { courseFileId, itemIndex: numItem, status: safeUpdates.status ?? 'EMPTY', ...safeUpdates },
+        update: safeUpdates,
+      });
+      await syncCourseFileProgress(tx, courseFileId);
+      return upserted;
+    });
 
     return noStoreJson({
       success: true,

@@ -214,6 +214,18 @@ function getAllUploadedFiles(db: any, sb: any): { fileUrl: string; fileName?: st
       }
     });
 
+    if (sb.sectionFilesByBatch && typeof sb.sectionFilesByBatch === 'object') {
+      Object.values(sb.sectionFilesByBatch).forEach((batchMap: any) => {
+        if (batchMap && typeof batchMap === 'object') {
+          Object.values(batchMap).forEach((sf: any) => {
+            if (sf && typeof sf === 'object') {
+              add(sf.fileUrl, sf.fileName || sf.name);
+            }
+          });
+        }
+      });
+    }
+
     scanFiles(sb);
   }
 
