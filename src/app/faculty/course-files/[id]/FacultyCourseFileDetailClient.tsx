@@ -10,6 +10,7 @@ import { LAB_VISIBLE_ITEMS, LAB_EDITABLE_ITEMS } from '@/lib/subject-access';
 import { isChecklistItemComplete, SHARED_COORDINATOR_ITEMS } from '@/lib/course-progress';
 import { uploadToBlob, validateFileSize, getDisplayFileUrl } from '@/lib/blob-upload';
 import { generateWholeBreakdown, calcWholeStudentAverages, validateWholeNumberMark } from '@/lib/rubric-math';
+import { buildItem8BatchTemplateFiles, Item8SectionKey } from '@/lib/item8-templates';
 import UploadLoadingOverlay from '@/components/ui/UploadLoadingOverlay';
 
 const CHECKLIST_ITEMS = [
@@ -144,7 +145,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
   const [lastSavedTime, setLastSavedTime] = useState<string>('');
   const [rubricSaveError, setRubricSaveError] = useState<string>('');
   const [rubricInvalidErrors, setRubricInvalidErrors] = useState<Record<string, string>>({});
-  const [ctUploadBatch, setCtUploadBatch] = useState<'A' | 'B' | 'C'>('A');
+  const [ctUploadBatch, setCtUploadBatch] = useState<'ALL' | 'A' | 'B' | 'C'>('ALL');
   // Refs that always hold the latest rows — needed so debounced save callbacks
   // don't capture stale closures and overwrite marks the user just typed.
   const item8RowsRef = useRef<any[]>([]);
@@ -803,7 +804,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     const resolvedBatch: 'A' | 'B' | 'C' =
       access?.mode === 'LAB_BATCH'
         ? ((String(access?.batch || 'A').toUpperCase().trim() as 'A' | 'B' | 'C') || 'A')
-        : (targetBatch || ctUploadBatch || 'A');
+        : (targetBatch || (ctUploadBatch === 'ALL' ? 'A' : ctUploadBatch));
 
     if (!file) {
       if (access?.mode === 'LAB_BATCH') {
@@ -1177,87 +1178,43 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     document.body.removeChild(link);
   };
 
-  const handleDownloadLabCsvTemplate = () => {
-    const students = getStudentList();
-    const practicalHeaders = Array.from({ length: numPracticals }, (_, i) => `P${i + 1}`);
-    const headers = ['Enrollment No', 'Name', ...practicalHeaders];
-    const dataRows = students.map((s: any) => {
-      const enrol = `"${(s.enrolmentNumber || '').replace(/"/g, '""')}"`;
-      const name  = `"${(s.name || '').replace(/"/g, '""')}"`;
-      const emptyPracticals = practicalHeaders.map(() => '');
-      return [enrol, name, ...emptyPracticals].join(',');
+  const downloadItem8SectionTemplates = (sectionKey: Item8SectionKey, explicitBatch?: 'ALL' | 'A' | 'B' | 'C') => {
+    const ownedBatches =
+      access?.ownedBatches && access.ownedBatches.length > 0
+        ? access.ownedBatches
+        : (access?.batch ? [access.batch] : []);
+    const { files, errors } = buildItem8BatchTemplateFiles(getStudentList(), {
+      sectionKey,
+      numPracticals,
+      mode: access?.mode === 'LAB_BATCH' ? 'LAB_BATCH' : 'OWNER',
+      ownedBatches,
+      selectedBatch: explicitBatch ?? ctUploadBatch,
     });
-    const csvContent = [headers.join(','), ...dataRows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const batchSuffix = access.mode === 'LAB_BATCH' ? `_Batch${access.batch}` : '';
-    link.setAttribute('download', `Lab_PracticalMarks_Template${batchSuffix}_P1-P${numPracticals}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+
+    if (errors.length > 0) {
+      setActionError(errors.join('. '));
+    }
+    if (files.length === 0) return;
+
+    files.forEach((f, idx) => {
+      setTimeout(() => {
+        const blob = new Blob([f.csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', f.filename);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      }, idx * 120);
+    });
   };
 
-  const handleDownloadVivaTemplate = () => {
-    const students = getStudentList();
-    const headers = ['Enrollment No', 'Name', 'Internal Viva (20)'];
-    const dataRows = students.map((s: any) => {
-      const enrol = `"${(s.enrolmentNumber || '').replace(/"/g, '""')}"`;
-      const name  = `"${(s.name || '').replace(/"/g, '""')}"`;
-      return [enrol, name, ''].join(',');
-    });
-    const csvContent = [headers.join(','), ...dataRows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const batchSuffix = access.mode === 'LAB_BATCH' ? `_Batch${access.batch}` : '';
-    link.setAttribute('download', `InternalViva_Template${batchSuffix}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const handleDownloadPerfQuizTemplate = () => {
-    const students = getStudentList();
-    const headers = ['Enrollment No', 'Name', 'Perf / Quiz (30)'];
-    const dataRows = students.map((s: any) => {
-      const enrol = `"${(s.enrolmentNumber || '').replace(/"/g, '""')}"`;
-      const name  = `"${(s.name || '').replace(/"/g, '""')}"`;
-      return [enrol, name, ''].join(',');
-    });
-    const csvContent = [headers.join(','), ...dataRows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const batchSuffix = access.mode === 'LAB_BATCH' ? `_Batch${access.batch}` : '';
-    link.setAttribute('download', `PerfQuiz_Template${batchSuffix}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const handleDownloadExtVivaTemplate = () => {
-    const students = getStudentList();
-    const headers = ['Enrollment No', 'Name', 'Ext Viva (30)'];
-    const dataRows = students.map((s: any) => {
-      const enrol = `"${(s.enrolmentNumber || '').replace(/"/g, '""')}"`;
-      const name  = `"${(s.name || '').replace(/"/g, '""')}"`;
-      return [enrol, name, ''].join(',');
-    });
-    const csvContent = [headers.join(','), ...dataRows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const batchSuffix = access.mode === 'LAB_BATCH' ? `_Batch${access.batch}` : '';
-    link.setAttribute('download', `ExtViva_Template${batchSuffix}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  const handleDownloadLabCsvTemplate = () => downloadItem8SectionTemplates('sec21');
+  const handleDownloadVivaTemplate = () => downloadItem8SectionTemplates('sec23');
+  const handleDownloadPerfQuizTemplate = () => downloadItem8SectionTemplates('sec31');
+  const handleDownloadExtVivaTemplate = () => downloadItem8SectionTemplates('sec32');
 
   const handleDownloadStudentCsv = (students: any[], batchName?: string) => {
     if (!students || students.length === 0) return;
@@ -3337,7 +3294,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     const isLabOnly = access?.mode === 'LAB_BATCH';
     const targetBatch: 'A' | 'B' | 'C' = isLabOnly
       ? ((String(access?.batch || 'A').toUpperCase().trim() as 'A' | 'B' | 'C') || 'A')
-      : ctUploadBatch;
+      : (ctUploadBatch === 'ALL' ? 'A' : ctUploadBatch);
     const rawSecFile = isLabOnly
       ? subs.sectionFiles?.[sectionKey]
       : subs.sectionFilesByBatch?.[targetBatch]?.[sectionKey];
@@ -3372,8 +3329,8 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     return (
       <div className="d-flex align-items-center gap-2 flex-wrap">
         {!isLabOnly && (
-          <div className="btn-group btn-group-sm" role="group" aria-label="Select batch for CSV upload">
-            {(['A', 'B', 'C'] as const).map((b) => (
+          <div className="btn-group btn-group-sm" role="group" aria-label="Select batch for CSV template and upload">
+            {(['ALL', 'A', 'B', 'C'] as const).map((b) => (
               <button
                 key={b}
                 type="button"
@@ -3381,7 +3338,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                 style={{ fontSize: 10 }}
                 onClick={() => setCtUploadBatch(b)}
               >
-                B{b}
+                {b === 'ALL' ? 'All' : `B${b}`}
               </button>
             ))}
           </div>
