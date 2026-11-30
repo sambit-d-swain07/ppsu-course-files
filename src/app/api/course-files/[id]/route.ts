@@ -237,13 +237,29 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
               const existing = storedById.get(student.studentId || student.id || student.enrolmentNumber) || {};
               return { ...student, ...existing, batch: labBatch };
             });
-            const batchSectionFiles =
+            const rawBatchSecFiles =
               (submissionParsed.sectionFiles && typeof submissionParsed.sectionFiles === 'object'
                 ? submissionParsed.sectionFiles
                 : null) ||
               (baseParsed.sectionFilesByBatch?.[labBatch] && typeof baseParsed.sectionFilesByBatch[labBatch] === 'object'
                 ? baseParsed.sectionFilesByBatch[labBatch]
                 : {});
+
+            // Guard against legacy pre-fix leaks where Course Teacher / Batch A's flat sectionFiles
+            // got copied into Batch B/C's LabChecklistSubmission.subItemsJson
+            const legacyFlatUrls = new Set(
+              Object.values(baseParsed.sectionFiles || {})
+                .map((f: any) => f?.fileUrl)
+                .filter(Boolean)
+            );
+            const batchSecFiles: Record<string, any> = {};
+            for (const [sKey, sVal] of Object.entries(rawBatchSecFiles)) {
+              const entry = sVal as any;
+              if (!entry || !entry.fileUrl) continue;
+              if (entry.batch && String(entry.batch).toUpperCase().trim() !== labBatch) continue;
+              if (!entry.batch && labBatch !== 'A' && legacyFlatUrls.has(entry.fileUrl)) continue;
+              batchSecFiles[sKey] = entry;
+            }
             const { sectionFilesByBatch: _omitByBatch, sectionFiles: _omitFlat, ...cleanBaseParsed } = baseParsed;
             return {
               ...filteredItem,
@@ -253,7 +269,7 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
               subItemsJson: JSON.stringify({
                 ...cleanBaseParsed,
                 ...submissionParsed,
-                sectionFiles: batchSectionFiles,
+                sectionFiles: batchSecFiles,
                 criteria,
                 students,
                 batch: labBatch,

@@ -124,7 +124,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
     if (roles.accessLevel === 'LAB') {
       const primaryBatch = roles.ownedBatches[0] || 'A';
 
-      // Reject cross-batch sectionFiles writes if crafted in payload
+      // Reject cross-batch sectionFiles writes or attempts to reference another batch's fileUrl
       if (subItemsJson) {
         try {
           const parsed = JSON.parse(subItemsJson);
@@ -135,6 +135,85 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
                   { error: `Forbidden: You cannot modify Batch ${bKey} files.` },
                   { status: 403 }
                 );
+              }
+            }
+          }
+          if (numItem === 8 && parsed?.sectionFiles && typeof parsed.sectionFiles === 'object') {
+            for (const [, secVal] of Object.entries(parsed.sectionFiles)) {
+              const entry = secVal as any;
+              if (entry?.batch && !roles.ownedBatches.includes(String(entry.batch).toUpperCase().trim())) {
+                return noStoreJson(
+                  { error: `Forbidden: You cannot modify Batch ${entry.batch} files.` },
+                  { status: 403 }
+                );
+              }
+            }
+            // Verify none of the URLs in sectionFiles belong to another batch's submission or ChecklistItem
+            const incomingUrls = Object.values(parsed.sectionFiles)
+              .map((f: any) => f?.fileUrl)
+              .filter(Boolean);
+            if (incomingUrls.length > 0) {
+              const [mainItem, otherSubs] = await Promise.all([
+                prisma.checklistItem.findUnique({
+                  where: { courseFileId_itemIndex: { courseFileId, itemIndex: 8 } },
+                  select: { subItemsJson: true },
+                }),
+                prisma.labChecklistSubmission.findMany({
+                  where: { courseFileId, itemIndex: 8, batch: { not: primaryBatch } },
+                  select: { batch: true, subItemsJson: true },
+                }),
+              ]);
+              const forbiddenUrls = new Set<string>();
+              if (mainItem?.subItemsJson) {
+                try {
+                  const mainParsed = JSON.parse(mainItem.subItemsJson);
+                  if (primaryBatch !== 'A' && mainParsed?.sectionFiles) {
+                    Object.values(mainParsed.sectionFiles).forEach((f: any) => {
+                      if (f?.fileUrl) forbiddenUrls.add(f.fileUrl);
+                    });
+                  }
+                  if (mainParsed?.sectionFilesByBatch) {
+                    for (const [bKey, bMap] of Object.entries(mainParsed.sectionFilesByBatch)) {
+                      if (bKey !== primaryBatch && bMap && typeof bMap === 'object') {
+                        Object.values(bMap as Record<string, any>).forEach((f: any) => {
+                          if (f?.fileUrl) forbiddenUrls.add(f.fileUrl);
+                        });
+                      }
+                    }
+                  }
+                } catch {}
+              }
+              otherSubs.forEach((os) => {
+                if (!os.subItemsJson) return;
+                try {
+                  const osParsed = JSON.parse(os.subItemsJson);
+                  if (osParsed?.sectionFiles) {
+                    Object.values(osParsed.sectionFiles).forEach((f: any) => {
+                      if (f?.fileUrl) forbiddenUrls.add(f.fileUrl);
+                    });
+                  }
+                } catch {}
+              });
+              // Only block if this URL isn't already in this batch's own existing submission
+              const ownSub = await getLabSubmission(courseFileId, primaryBatch, 8);
+              const ownUrls = new Set<string>();
+              if (ownSub?.subItemsJson) {
+                try {
+                  const ownParsed = JSON.parse(ownSub.subItemsJson);
+                  if (ownParsed?.sectionFiles) {
+                    Object.values(ownParsed.sectionFiles).forEach((f: any) => {
+                      if (f?.fileUrl && f?.batch === primaryBatch) ownUrls.add(f.fileUrl);
+                    });
+                  }
+                } catch {}
+              }
+              for (const u of incomingUrls) {
+                if (forbiddenUrls.has(u) && !ownUrls.has(u)) {
+                  return noStoreJson(
+                    { error: 'Forbidden: You cannot attach or replace another batch’s uploaded file.' },
+                    { status: 403 }
+                  );
+                }
               }
             }
           }

@@ -177,6 +177,13 @@ export async function authorizeFileAccess(
               }
             }
           }
+          // Legacy flat sectionFiles on Item 8 belong to Course Teacher / Batch A, not Batch B/C
+          if (!batchHint && parsed?.sectionFiles && typeof parsed.sectionFiles === 'object') {
+            const flatJson = JSON.stringify(parsed.sectionFiles);
+            if (flatJson && searchTokens.some((t) => flatJson.includes(t))) {
+              batchHint = 'A';
+            }
+          }
         } catch {}
       }
       if (

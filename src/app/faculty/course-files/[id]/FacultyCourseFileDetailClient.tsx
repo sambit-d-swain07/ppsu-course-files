@@ -926,7 +926,35 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
         const nameIdx = header.findIndex(h => h.includes('name'));
         const batchIdx = header.findIndex(h => h === 'batch' || h.includes('batch'));
 
-        if (enrolIdx !== -1 || nameIdx !== -1) {
+        if (enrolIdx === -1 && nameIdx === -1) {
+          setActionError('Invalid CSV: header must include an "Enrollment No" or "Name" column.');
+          return;
+        }
+
+        // Validate CSV columns match the target section (e.g., prevent uploading 2.1 Practicals CSV into 3.1 Perf/Quiz)
+        const hasPracticalCols = header.some((h) => /^p\d+$/i.test(h));
+        const hasIntVivaCol = header.some((h) => h.includes('viva') && !h.includes('ext'));
+        const hasPerfQuizCol = header.some((h) => h.includes('perf') || h.includes('quiz'));
+        const hasExtVivaCol = header.some((h) => h.includes('ext') && h.includes('viva'));
+
+        if (sectionKey === 'sec21' && !hasPracticalCols) {
+          setActionError('Invalid CSV for 2.1 Practical Marks: expected practical columns (e.g. P1, P2, P3, P4).');
+          return;
+        }
+        if (sectionKey === 'sec23' && !hasIntVivaCol) {
+          setActionError('Invalid CSV for 2.3 Internal Viva: expected an "Internal Viva (20)" column.');
+          return;
+        }
+        if (sectionKey === 'sec31' && !hasPerfQuizCol) {
+          setActionError('Invalid CSV for 3.1 Performance / Quiz: expected a "Perf / Quiz (30)" column (not a 2.1 Practicals or Viva CSV).');
+          return;
+        }
+        if (sectionKey === 'sec32' && !hasExtVivaCol) {
+          setActionError('Invalid CSV for 3.2 External Viva: expected an "Ext Viva (30)" column.');
+          return;
+        }
+
+        {
           const rejectedRows: string[] = [];
           const matchedEntries = new Map<string, string[]>();
 
@@ -980,14 +1008,14 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                 const val = Number(rawVal);
                 if (Number.isNaN(val)) return;
 
-                if (/^p\d+$/i.test(h)) {
+                if (sectionKey === 'sec21' && /^p\d+$/i.test(h)) {
                   const pNum = h.toUpperCase();
                   updatedRow.practicals = { ...(updatedRow.practicals || {}), [pNum]: Math.min(10, Math.max(0, val)) };
-                } else if ((h.includes('viva') && (h.includes('int') || sectionKey === 'sec23')) || sectionKey === 'sec23') {
+                } else if (sectionKey === 'sec23' && h.includes('viva') && !h.includes('ext')) {
                   updatedRow.internalViva = Math.min(20, Math.max(0, val));
-                } else if (((h.includes('perf') || h.includes('quiz')) && (h.includes('ese') || sectionKey === 'sec31')) || sectionKey === 'sec31') {
+                } else if (sectionKey === 'sec31' && (h.includes('perf') || h.includes('quiz'))) {
                   updatedRow.esePerformance = Math.min(30, Math.max(0, val));
-                } else if ((h.includes('ext') && (h.includes('viva') || sectionKey === 'sec32')) || sectionKey === 'sec32') {
+                } else if (sectionKey === 'sec32' && h.includes('ext') && h.includes('viva')) {
                   updatedRow.eseExternalViva = Math.min(30, Math.max(0, val));
                 }
               });
@@ -3360,11 +3388,36 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     const targetBatch: 'A' | 'B' | 'C' = isLabOnly
       ? ((String(access?.batch || 'A').toUpperCase().trim() as 'A' | 'B' | 'C') || 'A')
       : ctUploadBatch;
-    const secFile = isLabOnly
+    const rawSecFile = isLabOnly
       ? subs.sectionFiles?.[sectionKey]
       : subs.sectionFilesByBatch?.[targetBatch]?.[sectionKey];
+    const secFile =
+      rawSecFile && (!rawSecFile.batch || String(rawSecFile.batch).toUpperCase().trim() === targetBatch)
+        ? rawSecFile
+        : null;
     const legacyFlatFile = !isLabOnly ? subs.sectionFiles?.[sectionKey] : null;
     const canEditTargetBatch = !isLocked && isRowEditableByCurrentFaculty(targetBatch);
+
+    // 2.2 is auto-calculated from 2.1 — never show an Upload button; keep existing uploaded file viewable only
+    if (sectionKey === 'sec22') {
+      const existing22 = secFile || legacyFlatFile;
+      if (!existing22?.fileName) return null;
+      return (
+        <div className="d-flex align-items-center gap-1 small">
+          <span className="text-success fw-semibold font-mono-ppsu" style={{ fontSize: 10 }}>
+            ✓ {existing22.fileName}
+          </span>
+          <Button
+            size="sm"
+            variant="outline-info"
+            style={{ fontSize: 9, padding: '1px 5px' }}
+            onClick={() => setViewingDoc({ title: titleLabel, fileName: existing22.fileName, fileUrl: existing22.fileUrl })}
+          >
+            View
+          </Button>
+        </div>
+      );
+    }
 
     return (
       <div className="d-flex align-items-center gap-2 flex-wrap">
@@ -3427,11 +3480,11 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
             {templateButton}
             {canEditTargetBatch && (
               <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
-                Upload CSV / PDF {!isLabOnly ? `(Batch ${targetBatch})` : ''}
+                Upload CSV {!isLabOnly ? `(Batch ${targetBatch})` : ''}
                 <input
                   type="file"
                   className="d-none"
-                  accept=".csv,.pdf"
+                  accept=".csv"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) handleItem8SectionFileUpload(sectionKey, f, targetBatch);
