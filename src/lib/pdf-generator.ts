@@ -1245,7 +1245,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
                 [
                   { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                  { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'Int Viva (20)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
@@ -1256,10 +1256,11 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
                 ...studentRows.map((st: any) => {
                   const mark = st.internalViva ?? 0;
                   const bd = generateBreakdown(mark, `${st.studentId}-ce-iv`);
+                  const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
                   return [
                     { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
                     { text: st.name || '—', fontSize: 8 },
-                    { text: st.enrolmentNumber || '—', alignment: 'center', fontSize: 8 },
+                    { text: enrol, alignment: 'center', fontSize: 8 },
                     { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
                     { text: String(bd.a), alignment: 'center', fontSize: 8 },
                     { text: String(bd.b), alignment: 'center', fontSize: 8 },
@@ -1288,7 +1289,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
                 [
                   { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                  { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'Perf/Quiz (30)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
@@ -1299,10 +1300,11 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
                 ...studentRows.map((st: any) => {
                   const mark = st.esePerformance ?? 0;
                   const bd = generateBreakdown(mark, `${st.studentId}-ese-pq`, 30);
+                  const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
                   return [
                     { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
                     { text: st.name || '—', fontSize: 8 },
-                    { text: st.enrolmentNumber || '—', alignment: 'center', fontSize: 8 },
+                    { text: enrol, alignment: 'center', fontSize: 8 },
                     { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
                     { text: String(bd.a), alignment: 'center', fontSize: 8 },
                     { text: String(bd.b), alignment: 'center', fontSize: 8 },
@@ -1330,7 +1332,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
                 [
                   { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                  { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'Ext Viva (30)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
                   { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
@@ -1341,10 +1343,11 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
                 ...studentRows.map((st: any) => {
                   const mark = st.eseExternalViva ?? st.eseViva ?? 0;
                   const bd = generateBreakdown(mark, `${st.studentId}-ese-ev`, 30);
+                  const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
                   return [
                     { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
                     { text: st.name || '—', fontSize: 8 },
-                    { text: st.enrolmentNumber || '—', alignment: 'center', fontSize: 8 },
+                    { text: enrol, alignment: 'center', fontSize: 8 },
                     { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
                     { text: String(bd.a), alignment: 'center', fontSize: 8 },
                     { text: String(bd.b), alignment: 'center', fontSize: 8 },

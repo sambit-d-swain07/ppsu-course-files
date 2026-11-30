@@ -132,6 +132,7 @@ model CourseFile {
 
   checklistItems ChecklistItem[]
   labSubmissions LabChecklistSubmission[]
+  unlockLogs     LabBatchUnlockLog[]
 
   @@index([facultyId])
   @@index([status])
@@ -178,6 +179,22 @@ model LabChecklistSubmission {
   @@unique([courseFileId, batch, itemIndex])
   @@index([courseFileId, itemIndex])
   @@index([facultyId])
+}
+
+model LabBatchUnlockLog {
+  id                   String     @id @default(uuid())
+  courseFileId         String
+  batch                String
+  facultyId            String
+  unlockedById         String
+  unlockedByName       String
+  reason               String
+  previousCourseStatus String
+  unlockedAt           DateTime   @default(now())
+
+  courseFile CourseFile @relation(fields: [courseFileId], references: [id], onDelete: Cascade)
+
+  @@index([courseFileId, batch])
 }
 
 model Notification {

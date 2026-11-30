@@ -3990,7 +3990,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               <Table bordered size="sm" className="small align-middle text-center mb-0">
                                 <thead className="bg-light">
                                   <tr>
-                                    <th colSpan={2} className="text-secondary fw-semibold border-end border-2" style={{ background: '#f8fafc', padding: '7px 10px' }}>
+                                    <th colSpan={3} className="text-secondary fw-semibold border-end border-2" style={{ background: '#f8fafc', padding: '7px 10px' }}>
                                       Direct Mark Entry (Max 20)
                                     </th>
                                     <th colSpan={5} className="text-secondary fw-semibold" style={{ background: '#f1f5f9', padding: '7px 10px' }}>
@@ -3999,6 +3999,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                   </tr>
                                   <tr className="bg-light text-muted">
                                     <th className="text-start" style={{ minWidth: '180px', padding: '6px 10px' }}>Student</th>
+                                    <th className="text-start" style={{ minWidth: '130px', padding: '6px 10px' }}>Enrollment No.</th>
                                     <th className="border-end border-2" style={{ width: '130px', padding: '6px 10px' }}>Internal Viva (20)</th>
                                     <th style={{ width: '65px', padding: '6px 8px' }}>A</th>
                                     <th style={{ width: '65px', padding: '6px 8px' }}>B</th>
@@ -4016,6 +4017,9 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                       <tr key={`iv-${row.studentId}`}>
                                         <td className="text-start text-truncate fw-semibold" style={{ maxWidth: '240px' }} title={row.name}>
                                           {row.name}
+                                        </td>
+                                        <td className="text-start font-mono-ppsu text-secondary">
+                                          {row.enrolmentNumber && String(row.enrolmentNumber).trim() ? row.enrolmentNumber : '-'}
                                         </td>
                                         <td className="border-end border-2">
                                           <Form.Control
@@ -4110,7 +4114,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               <Table bordered size="sm" className="small align-middle text-center mb-0">
                                 <thead className="bg-light">
                                   <tr>
-                                    <th colSpan={2} className="text-secondary fw-semibold border-end border-2" style={{ background: '#f8fafc', padding: '7px 10px' }}>
+                                    <th colSpan={3} className="text-secondary fw-semibold border-end border-2" style={{ background: '#f8fafc', padding: '7px 10px' }}>
                                       Direct Mark Entry (Max 30)
                                     </th>
                                     <th colSpan={5} className="text-secondary fw-semibold" style={{ background: '#f1f5f9', padding: '7px 10px' }}>
@@ -4119,6 +4123,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                   </tr>
                                   <tr className="bg-light text-muted">
                                     <th className="text-start" style={{ minWidth: '180px', padding: '6px 10px' }}>Student</th>
+                                    <th className="text-start" style={{ minWidth: '130px', padding: '6px 10px' }}>Enrollment No.</th>
                                     <th className="border-end border-2" style={{ width: '130px', padding: '6px 10px' }}>Perf / Quiz (30)</th>
                                     <th style={{ width: '65px', padding: '6px 8px' }}>A</th>
                                     <th style={{ width: '65px', padding: '6px 8px' }}>B</th>
@@ -4136,6 +4141,9 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                       <tr key={`pq-${row.studentId}`}>
                                         <td className="text-start text-truncate fw-semibold" style={{ maxWidth: '240px' }} title={row.name}>
                                           {row.name}
+                                        </td>
+                                        <td className="text-start font-mono-ppsu text-secondary">
+                                          {row.enrolmentNumber && String(row.enrolmentNumber).trim() ? row.enrolmentNumber : '-'}
                                         </td>
                                         <td className="border-end border-2">
                                           <Form.Control
@@ -4220,7 +4228,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                               <Table bordered size="sm" className="small align-middle text-center mb-0">
                                 <thead className="bg-light">
                                   <tr>
-                                    <th colSpan={2} className="text-secondary fw-semibold border-end border-2" style={{ background: '#f8fafc', padding: '7px 10px' }}>
+                                    <th colSpan={3} className="text-secondary fw-semibold border-end border-2" style={{ background: '#f8fafc', padding: '7px 10px' }}>
                                       Direct Mark Entry (Max 30)
                                     </th>
                                     <th colSpan={5} className="text-secondary fw-semibold" style={{ background: '#f1f5f9', padding: '7px 10px' }}>
@@ -4229,6 +4237,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                   </tr>
                                   <tr className="bg-light text-muted">
                                     <th className="text-start" style={{ minWidth: '180px', padding: '6px 10px' }}>Student</th>
+                                    <th className="text-start" style={{ minWidth: '130px', padding: '6px 10px' }}>Enrollment No.</th>
                                     <th className="border-end border-2" style={{ width: '130px', padding: '6px 10px' }}>Ext Viva (30)</th>
                                     <th style={{ width: '65px', padding: '6px 8px' }}>A</th>
                                     <th style={{ width: '65px', padding: '6px 8px' }}>B</th>
@@ -4246,6 +4255,9 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                       <tr key={`ev-${row.studentId}`}>
                                         <td className="text-start text-truncate fw-semibold" style={{ maxWidth: '240px' }} title={row.name}>
                                           {row.name}
+                                        </td>
+                                        <td className="text-start font-mono-ppsu text-secondary">
+                                          {row.enrolmentNumber && String(row.enrolmentNumber).trim() ? row.enrolmentNumber : '-'}
                                         </td>
                                         <td className="border-end border-2">
                                           <Form.Control

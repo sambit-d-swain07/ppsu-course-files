@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma, updateChecklistItem, updateChecklistItemsBatch, getCourseFileById, getSubjectForCourseFile, getLabBatchForUser, getLabSubmission, upsertLabSubmission } from '@/lib/mock-data';
+import { prisma, updateChecklistItem, updateChecklistItemsBatch, getCourseFileById, getSubjectForCourseFile, getLabBatchForUser, getLabSubmission, upsertLabSubmission, addNotification } from '@/lib/mock-data';
 import { verifyToken } from '@/lib/jwt';
 import { noStoreJson } from '@/lib/api-response';
 import { getSubjectRoles, canUserEditItem, canUserEditBatchData, getBatchOwnerInfo, LAB_ITEMS } from '@/lib/subject-access';
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
 
     const isSubjectCoordinator = roles.isCourseCoordinator || payload.role === 'ADMIN';
     const isSharedCoordinatorItem = [1, 3, 6, 7, 10, 11, 12, 15].includes(numItem);
-    const isLabTeacherItem = roles.accessLevel === 'LAB' && [2, 4, 7, 8, 20].includes(numItem);
+    const isLabTeacherItem = roles.accessLevel === 'LAB' && LAB_ITEMS.includes(numItem);
     if (isSharedCoordinatorItem && !isSubjectCoordinator && !isLabTeacherItem) {
       const isTeacherSubFieldOnly = [6, 11, 12, 15].includes(numItem) && Boolean(subItemsJson);
       if (!isTeacherSubFieldOnly) {
@@ -123,6 +123,17 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
 
     if (roles.accessLevel === 'LAB') {
       const primaryBatch = roles.ownedBatches[0] || 'A';
+      const lockedRow = await prisma.labChecklistSubmission.findFirst({
+        where: { courseFileId, batch: primaryBatch, status: 'SUBMITTED' },
+        select: { id: true },
+      });
+      if (lockedRow) {
+        return noStoreJson(
+          { error: `Batch ${primaryBatch} has already been submitted and is locked. An administrator must unlock it before you can edit or resubmit.` },
+          { status: 409 }
+        );
+      }
+
       let taggedSubItems = subItemsJson;
       if (typeof taggedSubItems === 'string') {
         try { taggedSubItems = JSON.stringify({ ...JSON.parse(taggedSubItems), batch: primaryBatch }); } catch (e) { taggedSubItems = JSON.stringify({ batch: primaryBatch }); }
@@ -140,6 +151,52 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
         ? restoreStrippedBase64Updates(updates, await getLabSubmission(courseFileId, primaryBatch, numItem))
         : updates;
       const submission = await upsertLabSubmission(courseFileId, payload.userId, primaryBatch, numItem, safeUpdates);
+
+      // If this batch just finished submitting and the course file was moved to NEEDS_REVISION
+      // by an Admin unlock from SUBMITTED/UNDER_REVIEW, return CourseFile.status to SUBMITTED
+      // once all unlocked batches have resubmitted.
+      if (updates.status === 'SUBMITTED' && courseFile.status === 'NEEDS_REVISION') {
+        try {
+          const allBatchSubs = await prisma.labChecklistSubmission.findMany({
+            where: { courseFileId, batch: primaryBatch },
+            select: { itemIndex: true, status: true },
+          });
+          const submittedSet = new Set(allBatchSubs.filter((s) => s.status === 'SUBMITTED').map((s) => s.itemIndex));
+          const allItemsSubmittedForBatch = LAB_ITEMS.every((idx) => submittedSet.has(idx));
+
+          if (allItemsSubmittedForBatch) {
+            const unlockLogs = await prisma.labBatchUnlockLog.findMany({
+              where: { courseFileId },
+              orderBy: { unlockedAt: 'desc' },
+            });
+            const latestLog = unlockLogs[0];
+            if (latestLog && ['SUBMITTED', 'UNDER_REVIEW'].includes(latestLog.previousCourseStatus)) {
+              const unlockedBatches = new Set(unlockLogs.map((l) => l.batch));
+              const otherSubs = await prisma.labChecklistSubmission.findMany({
+                where: { courseFileId, batch: { in: Array.from(unlockedBatches) } },
+                select: { batch: true, status: true },
+              });
+              const anyStillUnlocked = otherSubs.some((s) => s.status !== 'SUBMITTED');
+              if (!anyStillUnlocked) {
+                await prisma.courseFile.update({
+                  where: { id: courseFileId },
+                  data: { status: 'SUBMITTED' },
+                });
+                const evaluatorId = subject?.evaluatorId || subject?.courseCoordinatorId;
+                if (evaluatorId) {
+                  await addNotification(
+                    evaluatorId,
+                    `Batch ${primaryBatch} of ${courseFile.courseCode} has been resubmitted after Admin unlock. Re-review is required.`
+                  );
+                }
+              }
+            }
+          }
+        } catch (err) {
+          console.error('[checklist] unlock-resubmit status check failed:', err);
+        }
+      }
+
       return noStoreJson({
         success: true,
         batch: primaryBatch,

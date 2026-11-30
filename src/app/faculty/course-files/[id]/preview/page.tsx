@@ -1422,7 +1422,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
                             <tr>
                               <th style={{ ...TH, width: '45px' }}>Batch</th>
                               <th style={TH}>Student Name</th>
-                              <th style={TH}>Enrolment Number</th>
+                              <th style={TH}>Enrollment No.</th>
                               <th style={{ ...TH, width: '110px' }}>Internal Viva (20)</th>
                               <th style={{ ...TH, width: '55px' }}>A</th>
                               <th style={{ ...TH, width: '55px' }}>B</th>
@@ -1435,11 +1435,12 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
                             {studentRows.map((st: any, i: number) => {
                               const mark = st.internalViva ?? 0;
                               const bd = generateBreakdown(mark, `${st.studentId}-ce-iv`);
+                              const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
                               return (
                                 <tr key={i}>
                                   <td style={TDC}>{st.batch || 'A'}</td>
                                   <td style={TD}>{st.name || '—'}</td>
-                                  <td style={TDC}>{st.enrolmentNumber || '—'}</td>
+                                  <td style={TDC}>{enrol}</td>
                                   <td style={{ ...TDC, fontWeight: 'bold' }}>{mark}</td>
                                   <td style={TDC}>{bd.a}</td>
                                   <td style={TDC}>{bd.b}</td>
@@ -1467,7 +1468,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
                             <tr>
                               <th style={{ ...TH, width: '45px' }}>Batch</th>
                               <th style={TH}>Student Name</th>
-                              <th style={TH}>Enrolment Number</th>
+                              <th style={TH}>Enrollment No.</th>
                               <th style={{ ...TH, width: '120px' }}>Perf / Quiz (30)</th>
                               <th style={{ ...TH, width: '55px' }}>A</th>
                               <th style={{ ...TH, width: '55px' }}>B</th>
@@ -1480,11 +1481,12 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
                             {studentRows.map((st: any, i: number) => {
                               const mark = st.esePerformance ?? 0;
                               const bd = generateBreakdown(mark, `${st.studentId}-ese-pq`, 30);
+                              const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
                               return (
                                 <tr key={i}>
                                   <td style={TDC}>{st.batch || 'A'}</td>
                                   <td style={TD}>{st.name || '—'}</td>
-                                  <td style={TDC}>{st.enrolmentNumber || '—'}</td>
+                                  <td style={TDC}>{enrol}</td>
                                   <td style={{ ...TDC, fontWeight: 'bold' }}>{mark}</td>
                                   <td style={TDC}>{bd.a}</td>
                                   <td style={TDC}>{bd.b}</td>
@@ -1508,7 +1510,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
                             <tr>
                               <th style={{ ...TH, width: '45px' }}>Batch</th>
                               <th style={TH}>Student Name</th>
-                              <th style={TH}>Enrolment Number</th>
+                              <th style={TH}>Enrollment No.</th>
                               <th style={{ ...TH, width: '120px' }}>Ext Viva (30)</th>
                               <th style={{ ...TH, width: '55px' }}>A</th>
                               <th style={{ ...TH, width: '55px' }}>B</th>
@@ -1521,11 +1523,12 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
                             {studentRows.map((st: any, i: number) => {
                               const mark = st.eseExternalViva ?? st.eseViva ?? 0;
                               const bd = generateBreakdown(mark, `${st.studentId}-ese-ev`, 30);
+                              const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
                               return (
                                 <tr key={i}>
                                   <td style={TDC}>{st.batch || 'A'}</td>
                                   <td style={TD}>{st.name || '—'}</td>
-                                  <td style={TDC}>{st.enrolmentNumber || '—'}</td>
+                                  <td style={TDC}>{enrol}</td>
                                   <td style={{ ...TDC, fontWeight: 'bold' }}>{mark}</td>
                                   <td style={TDC}>{bd.a}</td>
                                   <td style={TDC}>{bd.b}</td>

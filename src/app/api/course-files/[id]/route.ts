@@ -547,6 +547,37 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
     if (reviewerConfirmed !== undefined) updates.reviewerConfirmed = reviewerConfirmed;
 
     // SECTION 30: Score-Based Auto-Routing
+    if (isCoordinator && (totalScore !== undefined || status === 'APPROVED')) {
+      const wouldApprove = status === 'APPROVED' || (totalScore !== undefined && totalScore > 150);
+      if (wouldApprove) {
+        try {
+          const { prisma } = await import('@/lib/mock-data');
+          const unlockLogs = await prisma.labBatchUnlockLog.findMany({
+            where: { courseFileId: id },
+            select: { batch: true },
+          });
+          if (unlockLogs.length > 0) {
+            const batches = Array.from(new Set(unlockLogs.map((l) => l.batch)));
+            const subs = await prisma.labChecklistSubmission.findMany({
+              where: { courseFileId: id, batch: { in: batches } },
+              select: { batch: true, status: true },
+            });
+            const pendingBatches = batches.filter((b) =>
+              subs.some((s) => s.batch === b && s.status !== 'SUBMITTED')
+            );
+            if (pendingBatches.length > 0) {
+              return noStoreJson(
+                { error: `Cannot approve course file while Batch ${pendingBatches.join(', ')} is unlocked and awaiting resubmission.` },
+                { status: 409 }
+              );
+            }
+          }
+        } catch (err) {
+          console.error('[course-files PUT] unlock check failed:', err);
+        }
+      }
+    }
+
     if (isCoordinator && totalScore !== undefined) {
       if (totalScore < 126) {
         updates.status = 'NEEDS_REVISION';
