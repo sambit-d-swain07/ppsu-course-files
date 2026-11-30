@@ -414,8 +414,8 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
     }
 
     const item = await prisma.$transaction(async (tx) => {
-      const lockedItems: Array<{ id: string; fileUrl: string | null; subItemsJson: string | null }> = await tx.$queryRawUnsafe(
-        'SELECT id, "fileUrl", "subItemsJson" FROM "ChecklistItem" WHERE "courseFileId" = $1 AND "itemIndex" = $2 FOR UPDATE',
+      const lockedItems: Array<{ id: string; fileName: string | null; fileUrl: string | null; subItemsJson: string | null }> = await tx.$queryRawUnsafe(
+        'SELECT id, "fileName", "fileUrl", "subItemsJson" FROM "ChecklistItem" WHERE "courseFileId" = $1 AND "itemIndex" = $2 FOR UPDATE',
         courseFileId,
         numItem
       );
@@ -478,10 +478,22 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
 
           const preservedLegacySectionFiles =
             incomingObj.sectionFiles !== undefined ? incomingObj.sectionFiles : existingObj.sectionFiles;
+          const preservedLegacyFile =
+            incomingObj.file !== undefined ? incomingObj.file : existingObj.file;
+
+          if (
+            existingRow?.fileName &&
+            !existingRow.fileName.endsWith('structured-data.json') &&
+            typeof safeUpdates.fileName === 'string' &&
+            safeUpdates.fileName.endsWith('structured-data.json')
+          ) {
+            safeUpdates.fileName = existingRow.fileName;
+          }
 
           safeUpdates.subItemsJson = JSON.stringify({
             ...existingObj,
             ...incomingObj,
+            ...(preservedLegacyFile !== undefined ? { file: preservedLegacyFile } : {}),
             ...(preservedLegacySectionFiles !== undefined ? { sectionFiles: preservedLegacySectionFiles } : {}),
             ...(Object.keys(mergedByBatch).length > 0 ? { sectionFilesByBatch: mergedByBatch } : {}),
             ...(mergedStudents !== undefined ? { students: mergedStudents } : {}),

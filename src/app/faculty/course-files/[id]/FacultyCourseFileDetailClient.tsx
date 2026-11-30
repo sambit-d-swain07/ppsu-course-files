@@ -4480,35 +4480,6 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                             </div>
                           </div>
                         </div>
-
-                        {/* Single Attached Document upload slot for Item 8 (CSV or PDF) */}
-                        <div className="d-flex align-items-center gap-2 mt-3 p-3 bg-light rounded border">
-                          <span className="small text-secondary fw-semibold">
-                            Item 8 Attached Document (CSV or PDF):
-                          </span>
-                          {subs.file?.fileName ? (
-                            <div className="d-flex align-items-center gap-2 small ms-auto">
-                              <span className="text-success fw-bold font-mono-ppsu">✓ {subs.file.fileName}</span>
-                              <Button size="sm" variant="outline-info" style={{ fontSize: 10, padding: '2px 8px' }} onClick={() => setViewingDoc({ title: 'Laboratory Rubrics', fileName: subs.file.fileName, fileUrl: subs.file.fileUrl })}>View</Button>
-                              {!isLocked && (
-                                <>
-                                  <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10 }}>
-                                    Replace
-                                    <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const file = e.target.files?.[0]; if (file) handleItem8SectionFileUpload('main', file); e.currentTarget.value = ''; }} />
-                                  </label>
-                                  <Button size="sm" variant="outline-danger" style={{ fontSize: 10, padding: '2px 8px' }} onClick={() => handleItem8SectionFileUpload('main', undefined)}>Remove</Button>
-                                </>
-                              )}
-                            </div>
-                          ) : (
-                            !isLocked && (
-                              <label className="btn btn-outline-secondary btn-sm ms-auto m-0" style={{ fontSize: 11 }}>
-                                Upload Laboratory Rubrics File (CSV / PDF)
-                                <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const file = e.target.files?.[0]; if (file) handleItem8SectionFileUpload('main', file); e.currentTarget.value = ''; }} />
-                              </label>
-                            )
-                          )}
-                        </div>
                       </div>
                     );
                   })()}
@@ -4793,45 +4764,6 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                           </Table>
                         </div>
 
-                        {/* Attached document slot for Item 9 (CSV or PDF) */}
-                        <div className="d-flex align-items-center gap-2 mt-3 p-3 bg-light rounded border">
-                          <span className="small text-secondary fw-semibold">
-                            Item 9 Attached Document (CSV or PDF):
-                          </span>
-                          {subs.file?.fileName ? (
-                            <div className="d-flex align-items-center gap-2 small ms-auto">
-                              <span className="text-success fw-bold font-mono-ppsu">✓ {subs.file.fileName}</span>
-                              <Button size="sm" variant="outline-info" style={{ fontSize: 10, padding: '2px 8px' }} onClick={() => setViewingDoc({ title: 'Theory Continuous Evaluation Rubrics', fileName: subs.file.fileName, fileUrl: subs.file.fileUrl })}>View</Button>
-                              {!isLocked && (
-                                <>
-                                  <label className="btn btn-outline-secondary btn-sm p-0 px-2 m-0" style={{ fontSize: 10, cursor: 'pointer' }}>
-                                    Replace
-                                    <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const file = e.target.files?.[0]; if (file) handleItem9FileUpload(file); e.currentTarget.value = ''; }} />
-                                  </label>
-                                  <Button size="sm" variant="outline-danger" style={{ fontSize: 10, padding: '2px 8px' }}
-                                    disabled={removingItem === 9}
-                                    onClick={() => handleItem9FileUpload(undefined)}>
-                                    {removingItem === 9 ? (
-                                      <Spinner animation="border" size="sm" style={{ width: 10, height: 10, borderWidth: 2 }} />
-                                    ) : 'Remove'}
-                                  </Button>
-                                </>
-                              )}
-                            </div>
-                          ) : (
-                            !isLocked && (
-                              <div className="d-flex align-items-center gap-2 ms-auto">
-                                <Button size="sm" variant="outline-success" style={{ fontSize: 11 }} onClick={handleDownloadTheoryCsvTemplate}>
-                                  ⬇ Theory Rubrics Template.csv
-                                </Button>
-                                <label className="btn btn-outline-secondary btn-sm m-0" style={{ fontSize: 11, cursor: 'pointer' }}>
-                                  Upload Theory Rubrics File (CSV / PDF)
-                                  <input type="file" className="d-none" accept=".csv,.pdf" onChange={(e) => { const file = e.target.files?.[0]; if (file) handleItem9FileUpload(file); e.currentTarget.value = ''; }} />
-                                </label>
-                              </div>
-                            )
-                          )}
-                        </div>
                       </div>
                     );
                   })()}

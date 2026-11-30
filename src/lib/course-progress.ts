@@ -111,14 +111,53 @@ export function isChecklistItemComplete(dbItem: any, courseFile?: any): boolean 
     return Boolean(subs?.students?.length || dbItem.fileName || dbItem.status === 'UPLOADED' || dbItem.status === 'SUBMITTED');
   }
   if (itemIndex === 8) {
-    const hasAnyBatchData = Boolean(
-      subs?.batches?.some((b: any) => b.fileName || b.fileUrl || (b.students?.length && b.practicalCols?.length)) ||
-      (subs?.students?.length && subs?.criteria?.length) ||
-      dbItem.fileName ||
-      dbItem.status === 'UPLOADED' ||
+    const hasEnteredStudentMarks = (students: any): boolean => {
+      if (!Array.isArray(students) || students.length === 0) return false;
+      return students.some((st: any) => {
+        if (!st || typeof st !== 'object') return false;
+        const hasPrac =
+          st.practicals &&
+          typeof st.practicals === 'object' &&
+          Object.values(st.practicals).some((v: any) => Number(v) > 0);
+        return (
+          Boolean(hasPrac) ||
+          Number(st.internalViva) > 0 ||
+          Number(st.esePerformance) > 0 ||
+          Number(st.eseExternalViva) > 0 ||
+          Number(st.eseViva) > 0
+        );
+      });
+    };
+
+    const hasSectionFiles =
+      (subs?.sectionFiles &&
+        typeof subs.sectionFiles === 'object' &&
+        Object.values(subs.sectionFiles).some((f: any) => Boolean(f?.fileName || f?.fileUrl))) ||
+      (subs?.sectionFilesByBatch &&
+        typeof subs.sectionFilesByBatch === 'object' &&
+        Object.values(subs.sectionFilesByBatch).some(
+          (bMap: any) =>
+            bMap &&
+            typeof bMap === 'object' &&
+            Object.values(bMap).some((f: any) => Boolean(f?.fileName || f?.fileUrl))
+        ));
+
+    const hasBatchData = Boolean(
+      subs?.batches?.some(
+        (b: any) => b.fileName || b.fileUrl || hasEnteredStudentMarks(b.students)
+      )
+    );
+    const hasRealFileName = Boolean(
+      dbItem.fileName && !String(dbItem.fileName).endsWith('structured-data.json')
+    );
+
+    return Boolean(
+      hasEnteredStudentMarks(subs?.students) ||
+      hasSectionFiles ||
+      hasBatchData ||
+      hasRealFileName ||
       dbItem.status === 'SUBMITTED'
     );
-    return hasAnyBatchData;
   }
   if (itemIndex === 9) {
     return Boolean((subs?.students?.length && subs?.criteria?.length) || dbItem.status === 'UPLOADED' || dbItem.status === 'SUBMITTED' || dbItem.fileName);
