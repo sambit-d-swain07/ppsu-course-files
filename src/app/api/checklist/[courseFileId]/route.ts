@@ -4,6 +4,7 @@ import { verifyToken } from '@/lib/jwt';
 import { noStoreJson } from '@/lib/api-response';
 import { getSubjectRoles, canUserEditItem, canUserEditBatchData, getBatchOwnerInfo, LAB_ITEMS } from '@/lib/subject-access';
 import { INLINE_FILE_PREFIX, isStrippedInlineUrl, restoreStrippedBase64Updates, stripBase64FromDocRecord } from '@/lib/strip-base64';
+import { validateWholeNumberMark } from '@/lib/rubric-math';
 
 export const dynamic = 'force-dynamic';
 
@@ -104,6 +105,65 @@ export async function POST(req: NextRequest, props: { params: Promise<{ courseFi
     if (subItemsJson !== undefined) updates.subItemsJson = subItemsJson;
     if (score !== undefined) updates.score = score;
     if (remarks !== undefined) updates.remarks = remarks;
+
+    // Server-side whole-number validation for rubric marks (Items 8 and 9)
+    if ([8, 9].includes(numItem) && typeof subItemsJson === 'string') {
+      try {
+        const parsed = JSON.parse(subItemsJson);
+        if (Array.isArray(parsed.students)) {
+          for (const st of parsed.students) {
+            const label = st?.enrolmentNumber || st?.name || st?.studentId || 'Student';
+            if (numItem === 8) {
+              if (st?.practicals && typeof st.practicals === 'object') {
+                for (const [pKey, pVal] of Object.entries(st.practicals)) {
+                  const chk = validateWholeNumberMark(pVal, 10);
+                  if (!chk.valid) {
+                    return noStoreJson(
+                      { error: `${label} (${pKey}): ${chk.error || 'Enter a whole number'}` },
+                      { status: 400 }
+                    );
+                  }
+                }
+              }
+              const ivChk = validateWholeNumberMark(st?.internalViva, 20);
+              if (!ivChk.valid) {
+                return noStoreJson(
+                  { error: `${label} (Internal Viva): ${ivChk.error || 'Enter a whole number'}` },
+                  { status: 400 }
+                );
+              }
+              const pqChk = validateWholeNumberMark(st?.esePerformance, 30);
+              if (!pqChk.valid) {
+                return noStoreJson(
+                  { error: `${label} (Perf / Quiz): ${pqChk.error || 'Enter a whole number'}` },
+                  { status: 400 }
+                );
+              }
+              const evChk = validateWholeNumberMark(st?.eseExternalViva, 30);
+              if (!evChk.valid) {
+                return noStoreJson(
+                  { error: `${label} (External Viva): ${evChk.error || 'Enter a whole number'}` },
+                  { status: 400 }
+                );
+              }
+            } else if (numItem === 9 && st?.marks && typeof st.marks === 'object') {
+              const criteriaList = Array.isArray(parsed.criteria) ? parsed.criteria : [];
+              for (const [cKey, cVal] of Object.entries(st.marks)) {
+                const crit = criteriaList.find((c: any) => c.id === cKey);
+                const maxCap = crit?.max ? Number(crit.max) : (cKey.startsWith('internal-') ? 30 : 100);
+                const chk = validateWholeNumberMark(cVal, maxCap);
+                if (!chk.valid) {
+                  return noStoreJson(
+                    { error: `${label} (${cKey}): ${chk.error || 'Enter a whole number'}` },
+                    { status: 400 }
+                  );
+                }
+              }
+            }
+          }
+        }
+      } catch {}
+    }
 
     // Student Batch Row Ownership Enforcement for Items 4, 7, 8
     if (roles.accessLevel === 'LAB' && [4, 7, 8].includes(numItem) && subItemsJson) {

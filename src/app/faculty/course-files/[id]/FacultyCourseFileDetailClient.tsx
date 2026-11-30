@@ -9,6 +9,7 @@ import { parseItem4StudentList } from '@/lib/student-parser';
 import { LAB_VISIBLE_ITEMS, LAB_EDITABLE_ITEMS } from '@/lib/subject-access';
 import { isChecklistItemComplete, SHARED_COORDINATOR_ITEMS } from '@/lib/course-progress';
 import { uploadToBlob, validateFileSize, getDisplayFileUrl } from '@/lib/blob-upload';
+import { generateWholeBreakdown, calcWholeStudentAverages, validateWholeNumberMark } from '@/lib/rubric-math';
 import UploadLoadingOverlay from '@/components/ui/UploadLoadingOverlay';
 
 const CHECKLIST_ITEMS = [
@@ -205,89 +206,12 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     return Math.abs(hash);
   };
 
-  const generateBreakdown = useCallback((totalMark: number, seedKey: string, maxMark = 20) => {
-    const roundedTotal = Math.max(0, Math.min(maxMark, Math.ceil(Number(totalMark) || 0)));
-    
-    if (roundedTotal === maxMark) {
-      const q = maxMark / 4;
-      return { a: q, b: q, c: q, d: q, total: maxMark };
-    }
-    if (roundedTotal === 0) {
-      return { a: 0, b: 0, c: 0, d: 0, total: 0 };
-    }
-
-    const hash = hashString(`${seedKey}-${roundedTotal}`);
-    const targetUnits = Math.round(roundedTotal * 2);
-    const maxUnitsPerCol = Math.round((maxMark / 4) * 2);
-    
-    const baseAvg = Math.floor(targetUnits / 4);
-    let units = [baseAvg, baseAvg, baseAvg, baseAvg];
-    let remainder = targetUnits - (baseAvg * 4);
-
-    const shift = hash % 4;
-    const shuffledOrder = [
-      (0 + shift) % 4,
-      (1 + shift) % 4,
-      (2 + shift) % 4,
-      (3 + shift) % 4,
-    ];
-
-    for (let i = 0; i < remainder; i++) {
-      const colIdx = shuffledOrder[i % 4];
-      units[colIdx]++;
-    }
-
-    for (let i = 0; i < 4; i++) {
-      if (units[i] > maxUnitsPerCol) {
-        const overflow = units[i] - maxUnitsPerCol;
-        units[i] = maxUnitsPerCol;
-        for (let j = 0; j < 4; j++) {
-          if (i !== j && units[j] + overflow <= maxUnitsPerCol) {
-            units[j] += overflow;
-            break;
-          }
-        }
-      }
-    }
-
-    for (let pass = 0; pass < 5; pass++) {
-      let changed = false;
-      for (let i = 0; i < 3; i++) {
-        if (units[i] === units[i + 1]) {
-          const otherIdx = (i + 2) % 4;
-          if (units[i] < maxUnitsPerCol && units[otherIdx] > 0) {
-            units[i]++;
-            units[otherIdx]--;
-            changed = true;
-          } else if (units[i] > 0 && units[otherIdx] < maxUnitsPerCol) {
-            units[i]--;
-            units[otherIdx]++;
-            changed = true;
-          }
-        }
-      }
-      if (!changed) break;
-    }
-
-    const a = units[0] / 2;
-    const b = units[1] / 2;
-    const c = units[2] / 2;
-    const d = units[3] / 2;
-    const sum = Math.ceil(a + b + c + d);
-
-    return { a, b, c, d, total: sum };
+  const generateBreakdown = useCallback((totalMark: number, _seedKey: string, maxMark = 20) => {
+    return generateWholeBreakdown(totalMark, maxMark);
   }, []);
 
   const calcStudentAverages = useCallback((row: any, numP: number) => {
-    const practicals = row.practicals || {};
-    let sum = 0;
-    for (let i = 1; i <= numP; i++) {
-      sum += Number(practicals[`P${i}`]) || 0;
-    }
-    const rawAvg10 = numP > 0 ? sum / numP : 0;
-    const avg10 = numP > 0 ? Math.ceil(rawAvg10) : 0;
-    const avg20 = numP > 0 ? Math.ceil(rawAvg10 * 2) : 0;
-    return { avg10, avg20 };
+    return calcWholeStudentAverages(row, numP);
   }, []);
 
   const fetchData = async (showSpinner = false) => {
@@ -629,25 +553,16 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
     const targetRow = item8Rows.find(r => r.studentId === studentId || r.id === studentId);
     if (targetRow && !isRowEditableByCurrentFaculty(targetRow.batch)) return;
 
-    const rawStr = value === null || value === undefined ? '' : String(value).trim();
     const maxCap = pKey ? 10 : ((field === 'esePerformance' || field === 'eseExternalViva') ? 30 : 20);
     const errKey = `${studentId}:${pKey || field}`;
 
-    let isValid = true;
-    let parsedVal: number | '' = '';
-    if (rawStr !== '') {
-      const num = Number(rawStr);
-      if (Number.isNaN(num) || num < 0 || num > maxCap) {
-        isValid = false;
-        parsedVal = value;
-      } else {
-        parsedVal = num;
-      }
-    }
+    const validation = validateWholeNumberMark(value, maxCap);
+    const isValid = validation.valid;
+    const parsedVal: number | '' = validation.parsed;
 
     setRubricInvalidErrors((prev) => {
       const next = { ...prev };
-      if (!isValid) next[errKey] = `Enter 0-${maxCap}`;
+      if (!isValid) next[errKey] = validation.error || 'Enter a whole number';
       else delete next[errKey];
       return next;
     });
@@ -998,29 +913,56 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
           }
 
           if (matchedEntries.size > 0) {
-            parsedNewRows = item8Rows.map((row) => {
+            const invalidCsvRows: string[] = [];
+            const nextRowsTemp = item8Rows.map((row) => {
               const cols = matchedEntries.get(row.studentId);
               if (!cols || !isRowEditableByCurrentFaculty(row.batch)) return row;
               const updatedRow = { ...row };
               header.forEach((h, idx) => {
                 const rawVal = cols[idx];
-                if (rawVal === undefined || rawVal === '') return;
-                const val = Number(rawVal);
-                if (Number.isNaN(val)) return;
+                if (rawVal === undefined || String(rawVal).trim() === '') return;
 
                 if (sectionKey === 'sec21' && /^p\d+$/i.test(h)) {
+                  const chk = validateWholeNumberMark(rawVal, 10);
+                  if (!chk.valid) {
+                    invalidCsvRows.push(`${row.enrolmentNumber || row.name} (${h.toUpperCase()}=${rawVal}: ${chk.error})`);
+                    return;
+                  }
                   const pNum = h.toUpperCase();
-                  updatedRow.practicals = { ...(updatedRow.practicals || {}), [pNum]: Math.min(10, Math.max(0, val)) };
+                  updatedRow.practicals = { ...(updatedRow.practicals || {}), [pNum]: chk.parsed === '' ? 0 : chk.parsed };
                 } else if (sectionKey === 'sec23' && h.includes('viva') && !h.includes('ext')) {
-                  updatedRow.internalViva = Math.min(20, Math.max(0, val));
+                  const chk = validateWholeNumberMark(rawVal, 20);
+                  if (!chk.valid) {
+                    invalidCsvRows.push(`${row.enrolmentNumber || row.name} (Internal Viva=${rawVal}: ${chk.error})`);
+                    return;
+                  }
+                  updatedRow.internalViva = chk.parsed;
                 } else if (sectionKey === 'sec31' && (h.includes('perf') || h.includes('quiz'))) {
-                  updatedRow.esePerformance = Math.min(30, Math.max(0, val));
+                  const chk = validateWholeNumberMark(rawVal, 30);
+                  if (!chk.valid) {
+                    invalidCsvRows.push(`${row.enrolmentNumber || row.name} (Perf/Quiz=${rawVal}: ${chk.error})`);
+                    return;
+                  }
+                  updatedRow.esePerformance = chk.parsed;
                 } else if (sectionKey === 'sec32' && h.includes('ext') && h.includes('viva')) {
-                  updatedRow.eseExternalViva = Math.min(30, Math.max(0, val));
+                  const chk = validateWholeNumberMark(rawVal, 30);
+                  if (!chk.valid) {
+                    invalidCsvRows.push(`${row.enrolmentNumber || row.name} (Ext Viva=${rawVal}: ${chk.error})`);
+                    return;
+                  }
+                  updatedRow.eseExternalViva = chk.parsed;
                 }
               });
               return updatedRow;
             });
+
+            if (invalidCsvRows.length > 0) {
+              const previewErr = invalidCsvRows.slice(0, 8).join('; ');
+              const extraErr = invalidCsvRows.length > 8 ? ` (+${invalidCsvRows.length - 8} more)` : '';
+              setActionError(`CSV rejected: marks must be whole numbers within range. Bad rows: ${previewErr}${extraErr}`);
+              return;
+            }
+            parsedNewRows = nextRowsTemp;
           }
         }
       }
@@ -1167,29 +1109,37 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                 const cols = parseCsvLine(matchLine);
                 const updatedRow = { ...row, marks: { ...(row.marks || {}) } };
 
+                const invalidItem9Rows: string[] = [];
                 header.forEach((h, idx) => {
                   const rawVal = cols[idx];
-                  if (rawVal === undefined || rawVal === '') return;
-                  const val = Number(rawVal);
-                  if (isNaN(val)) return;
+                  if (rawVal === undefined || String(rawVal).trim() === '') return;
 
                   if (h.includes('internal 1') || h.includes('internal1') || h.includes('int 1')) {
-                    updatedRow.marks['internal-1'] = Math.min(30, Math.max(0, val));
+                    const chk = validateWholeNumberMark(rawVal, 30);
+                    if (!chk.valid) { invalidItem9Rows.push(`${row.enrolmentNumber || row.name} (Internal 1=${rawVal})`); return; }
+                    updatedRow.marks['internal-1'] = chk.parsed === '' ? 0 : chk.parsed;
                     updated = true;
                   } else if (h.includes('internal 2') || h.includes('internal2') || h.includes('int 2')) {
-                    updatedRow.marks['internal-2'] = Math.min(30, Math.max(0, val));
+                    const chk = validateWholeNumberMark(rawVal, 30);
+                    if (!chk.valid) { invalidItem9Rows.push(`${row.enrolmentNumber || row.name} (Internal 2=${rawVal})`); return; }
+                    updatedRow.marks['internal-2'] = chk.parsed === '' ? 0 : chk.parsed;
                     updated = true;
                   } else {
                     selectedCriteria.forEach((c: any) => {
                       const labelNorm = String(c.label || '').toLowerCase().trim();
                       const idNorm = String(c.id || '').toLowerCase().trim();
                       if (labelNorm && (h.includes(labelNorm) || h === idNorm)) {
-                        updatedRow.marks[c.id] = Math.min(c.max, Math.max(0, val));
+                        const chk = validateWholeNumberMark(rawVal, c.max);
+                        if (!chk.valid) { invalidItem9Rows.push(`${row.enrolmentNumber || row.name} (${c.label}=${rawVal})`); return; }
+                        updatedRow.marks[c.id] = chk.parsed === '' ? 0 : chk.parsed;
                         updated = true;
                       }
                     });
                   }
                 });
+                if (invalidItem9Rows.length > 0) {
+                  throw new Error(`CSV rejected: marks must be whole numbers. Bad rows: ${invalidItem9Rows.slice(0, 8).join('; ')}`);
+                }
 
                 return updatedRow;
               });
@@ -4216,7 +4166,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                                   type="number"
                                                   min={0}
                                                   max={10}
-                                                  step={0.5}
+                                                  step={1}
                                                   size="sm"
                                                   className={`text-center font-mono-ppsu px-1 ${errMsg ? 'is-invalid' : ''}`}
                                                   value={row.practicals?.[pKey] ?? ''}
@@ -4360,7 +4310,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                             type="number"
                                             min={0}
                                             max={20}
-                                            step={0.5}
+                                            step={1}
                                             size="sm"
                                             className={`text-center font-mono-ppsu px-1 ${rubricInvalidErrors[`${row.studentId}:internalViva`] ? 'is-invalid' : ''}`}
                                             value={row.internalViva ?? ''}
@@ -4458,7 +4408,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                             type="number"
                                             min={0}
                                             max={30}
-                                            step={0.5}
+                                            step={1}
                                             size="sm"
                                             className={`text-center font-mono-ppsu px-1 ${rubricInvalidErrors[`${row.studentId}:esePerformance`] ? 'is-invalid' : ''}`}
                                             value={row.esePerformance ?? ''}
@@ -4546,7 +4496,7 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                                             type="number"
                                             min={0}
                                             max={30}
-                                            step={0.5}
+                                            step={1}
                                             size="sm"
                                             className={`text-center font-mono-ppsu px-1 ${rubricInvalidErrors[`${row.studentId}:eseExternalViva`] ? 'is-invalid' : ''}`}
                                             value={row.eseExternalViva ?? ''}
@@ -4637,9 +4587,9 @@ export default function FacultyCourseFileDetailClient({ courseFileId }: { course
                     const computeRow = (row: any) => {
                       const i1 = Number(row.marks?.['internal-1'] || 0);
                       const i2 = Number(row.marks?.['internal-2'] || 0);
-                      const avgInternals = Math.ceil((i1 + i2) / 2); // ceiling to whole number
+                      const avgInternals = Math.round((i1 + i2) / 2);
                       const criteriaSum = selectedCriteria.reduce((sum: number, c: any) => sum + (Number(row.marks?.[c.id]) || 0), 0);
-                      const total = Math.ceil(avgInternals + criteriaSum); // ceiling to whole number
+                      const total = Math.round(avgInternals + criteriaSum);
                       return { avgInternals, total };
                     };
 
