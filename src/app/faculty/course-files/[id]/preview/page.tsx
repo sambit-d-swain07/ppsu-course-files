@@ -101,11 +101,37 @@ function PageHeader({ cf }: { cf: any }) {
   );
 }
 
-function getAllUploadedFiles(db: any, sb: any): { fileUrl: string; fileName?: string }[] {
+function getAllUploadedFiles(db: any, sb: any, itemIndex?: number): { fileUrl: string; fileName?: string }[] {
   const files: { fileUrl: string; fileName?: string }[] = [];
+  const hasStructuredTableData = (() => {
+    if (!sb || typeof sb !== 'object') return false;
+    if (itemIndex === 4) {
+      return Array.isArray(sb.students) && sb.students.length > 0;
+    }
+    if (itemIndex === 8) {
+      const hasBatches = Array.isArray(sb.batches) && sb.batches.length > 0;
+      const hasBatchRows = sb.batchRows && Object.values(sb.batchRows).some((r: any) => Array.isArray(r) && r.length > 0);
+      const hasStudents = Array.isArray(sb.students) && sb.students.length > 0;
+      return hasBatches || hasBatchRows || hasStudents;
+    }
+    if (itemIndex === 9) {
+      return Array.isArray(sb.students) && sb.students.length > 0;
+    }
+    return false;
+  })();
+
   const add = (fUrl?: string, fName?: string) => {
     if (fUrl && typeof fUrl === 'string' && fUrl.trim()) {
       let targetUrl = fUrl.trim();
+      const lowerName = String(fName || '').trim().toLowerCase();
+      const lowerUrl = targetUrl.toLowerCase();
+      if (lowerName.endsWith('structured-data.json')) return;
+      if (lowerUrl.startsWith('#') || lowerUrl.startsWith('inline://')) return;
+      if (hasStructuredTableData) {
+        if (lowerName.endsWith('.csv') || lowerName.endsWith('.json') || lowerUrl.endsWith('.csv') || lowerUrl.includes('data:text/csv')) {
+          return;
+        }
+      }
       if (targetUrl.startsWith('file_')) {
         targetUrl = `/api/upload/${targetUrl}`;
       }
@@ -141,8 +167,8 @@ function getAllUploadedFiles(db: any, sb: any): { fileUrl: string; fileName?: st
     const subObjKeys = [
       'questionPaper', 'gradeSheet', 'sampleAnswerSheet', 'timetable',
       'manual', 'tutorial', 'lessonPlanLecture', 'lessonPlanLab',
-      'lessonPlanTutorial', 'outcomeLecture', 'outcomeLab', 'marksFile',
-      'sampleAssignment', 'register', 'file'
+      'lessonPlanTutorial', 'outcomeLecture', 'outcomeLab', 'outcomeTutorial',
+      'assignmentTopics', 'marksFile', 'sampleAssignment', 'register', 'file'
     ];
     subObjKeys.forEach((k) => {
       const obj = sb[k];
@@ -151,24 +177,20 @@ function getAllUploadedFiles(db: any, sb: any): { fileUrl: string; fileName?: st
       }
     });
 
-    const arrayKeys = ['additionalDocuments', 'documents', 'batches', 'batchSubmissions', 'sheets', 'customSections', 'sectionFiles'];
+    const arrayKeys = ['additionalDocuments', 'documents', 'batches', 'batchSubmissions', 'sheets', 'customSections', 'sectionFiles', 'sectionFilesByBatch', 'assignments', 'ceGuidelines'];
     arrayKeys.forEach((ak) => {
       const arr = sb[ak];
       if (Array.isArray(arr)) {
         arr.forEach((item: any) => {
           if (item && typeof item === 'object') {
-            add(item.fileUrl, item.fileName || item.name);
+            add(item.fileUrl || item.url, item.fileName || item.name);
             if (item.file && typeof item.file === 'object') {
-              add(item.file.fileUrl, item.file.fileName || item.file.name);
+              add(item.file.fileUrl || item.file.url, item.file.fileName || item.file.name);
             }
           }
         });
       } else if (arr && typeof arr === 'object') {
-        Object.values(arr).forEach((item: any) => {
-          if (item && typeof item === 'object') {
-            add(item.fileUrl, item.fileName || item.name);
-          }
-        });
+        scanFiles(arr);
       }
     });
 
@@ -364,47 +386,16 @@ function PdfPagesViewer({ url, name }: { url: string; name?: string }) {
     </div>
   );
 
-  if (error === 'file-not-found') return (
-    <div className="preview-page" style={{ ...PAGE, minHeight: '400px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-      <div style={{ fontSize: '48px', marginBottom: '16px' }}>⚠️</div>
-      <div style={{ fontWeight: 'bold', fontSize: '16px', marginBottom: '8px', color: '#b91c1c' }}>File Removed or Missing</div>
-      <div style={{ fontSize: '13px', color: '#64748b', maxWidth: '380px', lineHeight: 1.6 }}>
-        <strong>{name || 'This file'}</strong> was removed or could not be found in storage.<br />
-        Please re-upload the file from the Course File checklist.
-      </div>
-    </div>
-  );
-
-  if (error === 'access-denied') return (
-    <div className="preview-page" style={{ ...PAGE, minHeight: '400px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-      <div style={{ fontSize: '48px', marginBottom: '16px' }}>🔒</div>
-      <div style={{ fontWeight: 'bold', fontSize: '16px', marginBottom: '8px', color: '#b91c1c' }}>Access Denied</div>
-      <div style={{ fontSize: '13px', color: '#64748b', maxWidth: '380px', lineHeight: 1.6 }}>
-        You do not have permission to view <strong>{name || 'this file'}</strong>.
-      </div>
-    </div>
-  );
-
-  if (error === 'temporary-error') return (
-    <div className="preview-page" style={{ ...PAGE, minHeight: '400px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-      <div style={{ fontSize: '48px', marginBottom: '16px' }}>⏳</div>
-      <div style={{ fontWeight: 'bold', fontSize: '16px', marginBottom: '8px', color: '#b45309' }}>Temporary Load Error</div>
-      <div style={{ fontSize: '13px', color: '#64748b', maxWidth: '380px', lineHeight: 1.6, marginBottom: '14px' }}>
-        <strong>{name || 'This file'}</strong> timed out or failed to load temporarily.
-      </div>
-      <Button size="sm" variant="outline-primary" onClick={() => setRetryTick((t) => t + 1)}>
-        Retry Loading File
-      </Button>
-    </div>
-  );
-
   if (error || pages.length === 0) return (
-    <div className="preview-page" style={{ ...PAGE, minHeight: '400px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-      <div style={{ fontSize: '48px', marginBottom: '16px' }}>📄</div>
-      <div style={{ fontWeight: 'bold', fontSize: '15px', marginBottom: '8px', color: '#374151' }}>Unable to Render Preview</div>
-      <div style={{ fontSize: '13px', color: '#64748b', maxWidth: '380px', lineHeight: 1.6 }}>
-        <strong>{name || 'Document'}</strong> could not be rendered inline. Please download the PDF Report to view all documents.
+    <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+      <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c', marginBottom: '6px' }}>
+        {name || 'Document'} — File not available. Please re-upload.
       </div>
+      {error === 'temporary-error' && (
+        <Button size="sm" variant="outline-primary" className="mt-2" onClick={() => setRetryTick((t) => t + 1)}>
+          Retry Loading File
+        </Button>
+      )}
     </div>
   );
 
@@ -455,19 +446,15 @@ function ImagePreviewPage({ url, name }: { url: string; name?: string }) {
     };
   }, [url, retryTick]);
 
-  if (error === 'file-not-found') {
+  if (error) {
     return (
-      <div className="preview-page" style={{ ...PAGE, minHeight: '350px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-        <div style={{ fontWeight: 'bold', color: '#b91c1c' }}>File Removed or Missing</div>
-        <div className="small text-muted mt-1">{name || 'Image'} could not be found in storage.</div>
-      </div>
-    );
-  }
-  if (error === 'temporary-error') {
-    return (
-      <div className="preview-page" style={{ ...PAGE, minHeight: '350px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-        <div style={{ fontWeight: 'bold', color: '#b45309', marginBottom: 8 }}>Temporary Load Error</div>
-        <Button size="sm" variant="outline-primary" onClick={() => setRetryTick((t) => t + 1)}>Retry</Button>
+      <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+        <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c' }}>
+          {name || 'Image'} — File not available. Please re-upload.
+        </div>
+        {error === 'temporary-error' && (
+          <Button size="sm" variant="outline-primary" className="mt-2" onClick={() => setRetryTick((t) => t + 1)}>Retry</Button>
+        )}
       </div>
     );
   }
@@ -487,6 +474,130 @@ function ImagePreviewPage({ url, name }: { url: string; name?: string }) {
   );
 }
 
+function parseCsvTextToRows(text: string): string[][] {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  return lines.map(line => {
+    const row: string[] = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') {
+        if (inQ && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQ = !inQ;
+        }
+      } else if (char === ',' && !inQ) {
+        row.push(cur.trim());
+        cur = '';
+      } else {
+        cur += char;
+      }
+    }
+    row.push(cur.trim());
+    return row;
+  });
+}
+
+function CsvPreviewPage({ url, name }: { url: string; name?: string }) {
+  const [rows, setRows] = useState<string[][] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        if (url.startsWith('data:')) {
+          const b64Idx = url.indexOf(';base64,');
+          let text = '';
+          if (b64Idx !== -1) text = atob(url.slice(b64Idx + 8));
+          else {
+            const cIdx = url.indexOf(',');
+            if (cIdx !== -1) text = decodeURIComponent(url.slice(cIdx + 1));
+          }
+          if (active) setRows(parseCsvTextToRows(text));
+          return;
+        }
+        if (!url.startsWith('http') && !url.startsWith('/api/') && (url.includes(',') || url.includes('\n'))) {
+          if (active) setRows(parseCsvTextToRows(url));
+          return;
+        }
+        const target = toProxiedUrl(url.startsWith('file_') ? `/api/upload/${url}` : url) || url;
+        const res = await fetchPreviewFileWithRetry(target);
+        if (!active) return;
+        if (!res.ok) {
+          setFailed(true);
+          return;
+        }
+        const decoded = new TextDecoder('utf-8').decode(res.buffer);
+        setRows(parseCsvTextToRows(decoded));
+      } catch {
+        if (active) setFailed(true);
+      }
+    })();
+    return () => { active = false; };
+  }, [url]);
+
+  if (failed) {
+    return (
+      <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+        <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c' }}>
+          {name || 'Document'} — File not available. Please re-upload.
+        </div>
+      </div>
+    );
+  }
+
+  if (rows === null) {
+    return (
+      <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+        <Spinner animation="border" size="sm" variant="secondary" className="mb-2" />
+        <span style={{ fontSize: '13px', color: '#64748b' }}>Loading {name || 'table'}…</span>
+      </div>
+    );
+  }
+
+  if (rows.length === 0) {
+    return (
+      <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+        <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c' }}>
+          {name || 'Document'} — File not available. Please re-upload.
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="preview-page" style={{ ...PAGE, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ padding: '20px', background: '#fff', border: '1px solid #cbd5e1', borderRadius: '6px', width: '100%' }}>
+        <div style={{ fontWeight: 'bold', fontSize: '14px', marginBottom: '12px', borderBottom: '1px solid #eee', paddingBottom: '8px' }}>
+          {name || 'CSV Data Table'}
+        </div>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px', border: '1px solid #ccc' }}>
+          <thead>
+            <tr style={{ background: '#f1f5f9' }}>
+              {rows[0].map((h, i) => (
+                <th key={i} style={{ border: '1px solid #cbd5e1', padding: '5px 7px', textTransform: 'uppercase', textAlign: 'left' }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice(1).map((r, rIdx) => (
+              <tr key={rIdx} style={{ background: rIdx % 2 === 0 ? '#fff' : '#f8fafc' }}>
+                {rows[0].map((_, cIdx) => (
+                  <td key={cIdx} style={{ border: '1px solid #cbd5e1', padding: '5px 7px' }}>{r[cIdx] ?? ''}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function FileEmbed({ url, name }: { url: string; name?: string }) {
   if (!url) return null;
   const fileNameOrUrl = (name || url).toLowerCase();
@@ -495,7 +606,7 @@ function FileEmbed({ url, name }: { url: string; name?: string }) {
     url.startsWith('data:image/')
   );
   const isCsvOrTxt = Boolean(
-    fileNameOrUrl.match(/\.(csv|txt)$/i) ||
+    fileNameOrUrl.match(/\.(csv|txt)(\?.*)?$/i) ||
     url.includes('data:text/csv') ||
     url.includes('data:text/plain')
   );
@@ -511,80 +622,15 @@ function FileEmbed({ url, name }: { url: string; name?: string }) {
   }
 
   if (isCsvOrTxt) {
-    const parseCsvContent = (rawUrl: string): string[][] => {
-      try {
-        let text = '';
-        if (rawUrl.startsWith('data:')) {
-          const b64Idx = rawUrl.indexOf(';base64,');
-          if (b64Idx !== -1) {
-            text = atob(rawUrl.slice(b64Idx + 8));
-          } else {
-            const cIdx = rawUrl.indexOf(',');
-            if (cIdx !== -1) text = decodeURIComponent(rawUrl.slice(cIdx + 1));
-          }
-        } else if (rawUrl.includes(',') || rawUrl.includes('\n')) {
-          text = rawUrl;
-        }
-
-        if (text) {
-          const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-          return lines.map(line => {
-            const row: string[] = [];
-            let cur = '';
-            let inQ = false;
-            for (let i = 0; i < line.length; i++) {
-              const char = line[i];
-              if (char === '"') inQ = !inQ;
-              else if (char === ',' && !inQ) { row.push(cur.trim()); cur = ''; }
-              else cur += char;
-            }
-            row.push(cur.trim());
-            return row;
-          });
-        }
-      } catch (e) {}
-      return [];
-    };
-
-    const rows = parseCsvContent(url);
-    if (rows.length > 0) {
-      return (
-        <div className="preview-page" style={{ ...PAGE, display: 'flex', flexDirection: 'column' }}>
-          <div style={{ padding: '20px', background: '#fff', border: '1px solid #cbd5e1', borderRadius: '6px', width: '100%' }}>
-            <div style={{ fontWeight: 'bold', fontSize: '14px', marginBottom: '12px', borderBottom: '1px solid #eee', paddingBottom: '8px' }}>
-              📊 {name || 'CSV Data Table'}
-            </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', border: '1px solid #ccc' }}>
-              <thead>
-                <tr style={{ background: '#f1f5f9' }}>
-                  {rows[0].map((h, i) => (
-                    <th key={i} style={{ border: '1px solid #cbd5e1', padding: '6px 8px', textTransform: 'uppercase', textAlign: 'left' }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.slice(1).map((r, rIdx) => (
-                  <tr key={rIdx} style={{ background: rIdx % 2 === 0 ? '#fff' : '#f8fafc' }}>
-                    {r.map((c, cIdx) => (
-                      <td key={cIdx} style={{ border: '1px solid #cbd5e1', padding: '6px 8px' }}>{c}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      );
-    }
+    return <CsvPreviewPage url={url} name={name} />;
   }
 
   if (isDoc) {
     return (
       <div className="preview-page" style={{ ...PAGE, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-        <div style={{ padding: '30px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', textAlign: 'center', maxWidth: '450px' }}>
-          <div style={{ fontSize: '32px', marginBottom: '8px' }}>📄</div>
+        <div style={{ padding: '24px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', textAlign: 'center', maxWidth: '450px' }}>
           <div style={{ fontWeight: 'bold', fontSize: '14px', marginBottom: '4px' }}>{name || 'Document File'}</div>
-          <div style={{ fontSize: '12px', color: '#64748b' }}>Office / Text Document</div>
+          <div style={{ fontSize: '12px', color: '#64748b' }}>Office Document</div>
         </div>
       </div>
     );
@@ -835,29 +881,20 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
             ← Back / Close
           </Button>
           <a href={`/report/${courseFileId}`} target="_blank" className="btn btn-outline-info btn-sm fw-semibold">
-            📋 Official Evaluation Report
+            Official Evaluation Report
           </a>
           <Button variant="warning" size="sm" className="fw-bold px-3" onClick={handleDownloadPdf} disabled={generatingPdf}>
             {generatingPdf
               ? <><Spinner animation="border" size="sm" className="me-1" />{pdfProgress || 'Generating PDF…'}</>
-              : '📄 Download PDF Report'}
+              : 'Download PDF Report'}
           </Button>
         </div>
       </div>
 
       {pdfWarnings.length > 0 && (
         <div className="no-print mx-auto mt-3 px-3" style={{ maxWidth: '860px' }}>
-          <Alert variant="warning" dismissible onClose={() => setPdfWarnings([])} className="mb-0 shadow-sm">
-            <div className="fw-bold mb-1">
-              ⚠️ {pdfWarnings.length} attachment(s) could not be embedded in the downloaded PDF (a notice page was added for each):
-            </div>
-            <ul className="mb-0 small ps-3">
-              {pdfWarnings.map((w, idx) => (
-                <li key={idx}>
-                  <strong>Item #{w.itemIndex} — {w.fileName}</strong>: {w.reason || 'Unavailable or unsupported format'}
-                </li>
-              ))}
-            </ul>
+          <Alert variant="warning" dismissible onClose={() => setPdfWarnings([])} className="mb-0 py-2 small shadow-sm">
+            {pdfWarnings.length} file(s) not available ({pdfWarnings.map((w) => w.fileName).join(', ')}). Please re-upload from the checklist.
           </Alert>
         </div>
       )}
@@ -924,7 +961,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
         {CHECKLIST_ITEMS.map((item) => {
           const db = dbi(item.index);
           const sb = subs(item.index);
-          const uploadedFiles = getAllUploadedFiles(db, sb);
+          const uploadedFiles = getAllUploadedFiles(db, sb, item.index);
           const url = uploadedFiles[0]?.fileUrl || db?.fileUrl || db?.sharedFileUrl;
           const fn  = uploadedFiles[0]?.fileName || db?.fileName || db?.sharedFileName;
 

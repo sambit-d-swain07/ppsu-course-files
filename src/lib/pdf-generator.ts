@@ -201,10 +201,25 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function resolveBufferFromUrl(url?: string | null, fileName?: string | null): Promise<ResolvedFileResult> {
+class BlobAuthConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BlobAuthConfigurationError';
+  }
+}
+
+function isBlobAuthErrorMessage(msg: string): boolean {
+  return /token|oidc|unauthorized|forbidden|access denied|not configured|401|403/i.test(msg);
+}
+
+async function resolveBufferFromUrl(
+  url?: string | null,
+  fileName?: string | null,
+  oidcToken?: string
+): Promise<ResolvedFileResult> {
   const label = fileName || url || 'unknown';
   if (!url) {
-    return { buffer: null, fileName: fileName || undefined, error: 'Missing file URL' };
+    return { buffer: null, fileName: fileName || undefined, error: 'File not available' };
   }
 
   // Case 1: Data URL
@@ -215,10 +230,11 @@ async function resolveBufferFromUrl(url?: string | null, fileName?: string | nul
         const base64Content = parts[1].trim();
         return { buffer: Buffer.from(base64Content, 'base64'), fileName: fileName || undefined, url };
       } catch (e: any) {
-        return { buffer: null, fileName: fileName || undefined, url, error: `Base64 decode error: ${e?.message || e}` };
+        console.error(`[merged-pdf] Base64 decode error for ${label}:`, e?.message || e);
+        return { buffer: null, fileName: fileName || undefined, url, error: 'File not available' };
       }
     }
-    return { buffer: null, fileName: fileName || undefined, url, error: 'Invalid data URL' };
+    return { buffer: null, fileName: fileName || undefined, url, error: 'File not available' };
   }
 
   // Case 2: /api/upload/[fileId]
@@ -228,31 +244,23 @@ async function resolveBufferFromUrl(url?: string | null, fileName?: string | nul
     if (stored?.buffer) {
       return { buffer: stored.buffer, fileName: fileName || stored.fileName, url };
     }
-    return { buffer: null, fileName: fileName || undefined, url, error: `Stored file ${fileId} not found` };
+    console.warn(`[merged-pdf] Stored file ${fileId} not found for ${label}`);
+    return { buffer: null, fileName: fileName || undefined, url, error: 'File not available' };
   }
 
-  // Case 3b: Vercel Blob URL — use @vercel/blob get() with OIDC (same auth as /api/blob-proxy)
+  // Case 3b: Vercel Blob URL — use @vercel/blob get() with request/env OIDC (same auth as /api/blob-proxy)
   if (url.includes('.blob.vercel-storage.com') || url.includes('.vercel-storage.com')) {
-    const oidcToken = process.env.VERCEL_OIDC_TOKEN;
-    const rwToken = process.env.BLOB_READ_WRITE_TOKEN;
-    if (!oidcToken && !rwToken) {
-      return {
-        buffer: null,
-        fileName: fileName || undefined,
-        url,
-        error: 'Private Blob access token (VERCEL_OIDC_TOKEN or BLOB_READ_WRITE_TOKEN) is not configured in this environment',
-      };
-    }
+    const effectiveOidc = oidcToken || process.env.VERCEL_OIDC_TOKEN;
     try {
       const buf = await withTimeout(
         (async () => {
           const result = await blobGet(url, {
             access: 'private',
-            ...(oidcToken ? { oidcToken } : {}),
+            ...(effectiveOidc ? { oidcToken: effectiveOidc } : {}),
             ...(process.env.BLOB_STORE_ID ? { storeId: process.env.BLOB_STORE_ID } : {}),
           });
           if (!result || !result.stream) {
-            throw new Error('Blob get() returned no stream');
+            throw new Error('Blob not found');
           }
           const reader = result.stream.getReader();
           const chunks: Uint8Array[] = [];
@@ -276,8 +284,11 @@ async function resolveBufferFromUrl(url?: string | null, fileName?: string | nul
       return { buffer: buf, fileName: fileName || undefined, url };
     } catch (e: any) {
       const msg = e?.message || String(e);
-      console.error(`Blob get() error for ${url}:`, msg);
-      return { buffer: null, fileName: fileName || undefined, url, error: msg };
+      console.error(`[merged-pdf] Blob get() error for ${url}:`, msg);
+      if (isBlobAuthErrorMessage(msg)) {
+        throw new BlobAuthConfigurationError('Document storage access is not configured or unavailable.');
+      }
+      return { buffer: null, fileName: fileName || undefined, url, error: 'File not available' };
     }
   }
 
@@ -289,16 +300,55 @@ async function resolveBufferFromUrl(url?: string | null, fileName?: string | nul
       return { buffer: fs.readFileSync(publicPath), fileName: fileName || undefined, url };
     }
   } catch (e: any) {
-    return { buffer: null, fileName: fileName || undefined, url, error: e?.message || 'Disk read failed' };
+    console.error(`[merged-pdf] Disk read failed for ${label}:`, e?.message || e);
+    return { buffer: null, fileName: fileName || undefined, url, error: 'File not available' };
   }
 
-  return { buffer: null, fileName: fileName || undefined, url, error: 'Unsupported or missing file path' };
+  console.warn(`[merged-pdf] Unsupported or missing file path for ${label}: ${url}`);
+  return { buffer: null, fileName: fileName || undefined, url, error: 'File not available' };
 }
 
-function collectUniqueEntries(item: any, subsObj: any): Array<{ key: string; url?: string; fileName?: string }> {
+function collectUniqueEntries(
+  item: any,
+  subsObj: any,
+  itemIndex?: number
+): Array<{ key: string; url?: string; fileName?: string }> {
   const entries: Array<{ url?: string; fileName?: string }> = [];
 
+  const isInternalRecord = (url?: string, fileName?: string) => {
+    const fn = String(fileName || '').trim().toLowerCase();
+    const u = String(url || '').trim().toLowerCase();
+    if (fn.endsWith('structured-data.json')) return true;
+    if (u.startsWith('#') || u.startsWith('inline://')) return true;
+    return false;
+  };
+
+  const hasStructuredTableData = (() => {
+    if (!subsObj) return false;
+    if (itemIndex === 4) {
+      return Array.isArray(subsObj.students) && subsObj.students.length > 0;
+    }
+    if (itemIndex === 8) {
+      const hasBatches = Array.isArray(subsObj.batches) && subsObj.batches.length > 0;
+      const hasBatchRows = subsObj.batchRows && Object.values(subsObj.batchRows).some((r: any) => Array.isArray(r) && r.length > 0);
+      const hasStudents = Array.isArray(subsObj.students) && subsObj.students.length > 0;
+      return hasBatches || hasBatchRows || hasStudents;
+    }
+    if (itemIndex === 9) {
+      return Array.isArray(subsObj.students) && subsObj.students.length > 0;
+    }
+    return false;
+  })();
+
   const addEntry = (url?: string, fileName?: string) => {
+    if (!url && !fileName) return;
+    if (isInternalRecord(url, fileName)) return;
+    if (hasStructuredTableData) {
+      const target = String(fileName || url || '').toLowerCase();
+      if (target.endsWith('.csv') || target.endsWith('.json') || target.includes('data:text/csv')) {
+        return;
+      }
+    }
     if (url || fileName) {
       entries.push({ url, fileName });
     }
@@ -509,12 +559,16 @@ function parseCsvRows(text: string): string[][] {
   });
 }
 
-export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any): Promise<Buffer> {
-  const res = await generatePdfWithReport(cf, checklist, subject);
+export interface GeneratePdfOptions {
+  oidcToken?: string;
+}
+
+export async function generatePdfBuffer(cf: any, checklist: any[], subject?: any, options?: GeneratePdfOptions): Promise<Buffer> {
+  const res = await generatePdfWithReport(cf, checklist, subject, options);
   return res.buffer;
 }
 
-export async function generatePdfWithReport(cf: any, checklist: any[], subject?: any): Promise<GeneratedPdfResult> {
+export async function generatePdfWithReport(cf: any, checklist: any[], subject?: any, options?: GeneratePdfOptions): Promise<GeneratedPdfResult> {
   const logoDataUri = getLogoBase64();
   const hasLogo = Boolean(logoDataUri);
   const schoolLogoDataUri = getSchoolLogoBase64();
@@ -689,7 +743,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
           decoration: 'underline',
           margin: [0, 0, 0, 14],
         },
-        ...buildMissingNotice(itemName, fName, reason),
+        ...buildMissingNotice(itemName, fName),
       ]);
       attachmentsReport.push({
         itemIndex,
@@ -703,22 +757,20 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     return successAny;
   }
 
-  function buildMissingNotice(itemName: string, fileName?: string, failureReason?: string) {
+  function buildMissingNotice(itemName: string, fileName?: string) {
+    const displayLabel = fileName ? `${fileName} — File not available. Please re-upload.` : `${itemName} — File not available. Please re-upload.`;
     return [
       {
-        margin: [0, 20, 0, 0],
+        margin: [0, 16, 0, 0],
         table: {
           widths: ['*'],
           body: [
             [
               {
                 fillColor: '#fff5f5',
-                margin: [15, 20, 15, 20],
+                margin: [14, 14, 14, 14],
                 stack: [
-                  { text: '⚠️ File Could Not Be Retrieved', bold: true, fontSize: 12, color: '#c53030', alignment: 'center', margin: [0, 0, 0, 6] },
-                  { text: fileName ? `File: ${fileName}` : itemName, bold: true, fontSize: 10, color: '#2d3748', alignment: 'center', margin: [0, 0, 0, 6] },
-                  { text: failureReason ? `Reason: ${failureReason}` : 'The uploaded file could not be retrieved from storage.', fontSize: 9, color: '#718096', alignment: 'center', margin: [0, 0, 0, 4] },
-                  { text: 'Please verify or re-upload this file from the Course File checklist.', fontSize: 9, bold: true, color: '#2b6cb0', alignment: 'center' }
+                  { text: displayLabel, bold: true, fontSize: 10, color: '#9b2c2c', alignment: 'center' }
                 ]
               }
             ]
@@ -793,7 +845,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
   const itemEntriesList = CHECKLIST_ITEMS.map((item) => {
     const db = dbi(item.index);
     const sb = subs(item.index);
-    return { item, db, sb, entries: collectUniqueEntries(db, sb) };
+    return { item, db, sb, entries: collectUniqueEntries(db, sb, item.index) };
   });
 
   const globalEntryMap = new Map<string, { url?: string; fileName?: string }>();
@@ -810,7 +862,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
   const resolvedAll = await mapWithConcurrency(
     globalEntries,
     MAX_FETCH_CONCURRENCY,
-    async ([key, entry]) => [key, await resolveBufferFromUrl(entry.url, entry.fileName)] as const
+    async ([key, entry]) => [key, await resolveBufferFromUrl(entry.url, entry.fileName, options?.oidcToken)] as const
   );
   for (const [key, res] of resolvedAll) {
     resolvedMap.set(key, res);
@@ -839,7 +891,8 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     if (failedFiles.length > 0) {
       console.warn(`[merged-pdf] Item #${item.index} (${item.name}) had ${failedFiles.length} failed file(s):`, failedFiles);
     }
-    const isUploaded = Boolean(db?.status === 'UPLOADED' || db?.fileName || db?.fileUrl || db?.sharedFileUrl || uploadedBuffers.length > 0 || failedFiles.length > 0);
+    const dbHasRealFile = Boolean(db?.fileName && !String(db.fileName).toLowerCase().endsWith('structured-data.json'));
+    const isUploaded = Boolean(db?.status === 'UPLOADED' || dbHasRealFile || db?.fileUrl || db?.sharedFileUrl || uploadedBuffers.length > 0 || failedFiles.length > 0);
 
     const itemDividerContent: any[] = [
       {
@@ -1464,7 +1517,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
         for (const ff of failedFiles) {
           const fname = ff.fileName || db?.fileName || sb?.fileName || 'Attachment';
           attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
-          pendingPdfMakeContent.push(...buildMissingNotice(item.name, fname, ff.reason));
+          pendingPdfMakeContent.push(...buildMissingNotice(item.name, fname));
         }
       }
     } else if (isUploaded && allowItemAttachments) {
@@ -1487,7 +1540,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
               decoration: 'underline',
               margin: [0, 0, 0, 14]
             },
-            ...failedFiles.flatMap((ff) => buildMissingNotice(item.name, ff.fileName || db?.fileName || sb?.fileName, ff.reason))
+            ...failedFiles.flatMap((ff) => buildMissingNotice(item.name, ff.fileName || db?.fileName || sb?.fileName))
           );
         }
       } else {
@@ -1507,7 +1560,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
             decoration: 'underline',
             margin: [0, 0, 0, 14]
           },
-          ...buildMissingNotice(item.name, db?.fileName || sb?.fileName, failureSummary || undefined)
+          ...buildMissingNotice(item.name, db?.fileName || sb?.fileName)
         );
       }
     } else {
@@ -1737,14 +1790,14 @@ export function renderCleanCourseFileHtml(cf: any, checklist: any[], subject?: a
     if (item.index === 1) {
       itemContentHtml = db?.fileName
         ? `<div style="border: 1px solid #000; padding: 20px; text-align: center; border-radius: 4px; margin-top: 16px;">
-            <div style="font-weight: bold; font-size: 14px; margin-bottom: 4px;">📄 ${db.fileName}</div>
+            <div style="font-weight: bold; font-size: 14px; margin-bottom: 4px;">${db.fileName}</div>
             <div style="font-size: 12px; color: #555;">Uploaded Document Attachment</div>
            </div>`
         : (item1Html || `<div style="text-align: center; color: #777; padding: 40px 0;">— Content Pending —</div>`);
     } else {
       itemContentHtml = db?.fileName
         ? `<div style="border: 1px solid #000; padding: 20px; text-align: center; border-radius: 4px; margin-top: 16px;">
-            <div style="font-weight: bold; font-size: 14px; margin-bottom: 4px;">📄 ${db.fileName}</div>
+            <div style="font-weight: bold; font-size: 14px; margin-bottom: 4px;">${db.fileName}</div>
             <div style="font-size: 12px; color: #555;">Uploaded Document Attachment</div>
            </div>`
         : `<div style="text-align: center; color: #888; padding: 40px 0; border: 1px dashed #ccc; border-radius: 4px;">

@@ -59,11 +59,20 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
       schoolSharedDocs
     );
 
-    const { buffer: pdfBuffer, pageCount, attachments } = await generatePdfWithReport(courseFile, checklist, subject);
+    const oidcToken = req.headers.get('x-vercel-oidc-token') || process.env.VERCEL_OIDC_TOKEN;
+    const { buffer: pdfBuffer, pageCount, attachments } = await generatePdfWithReport(courseFile, checklist, subject, { oidcToken });
     const safeCode = (courseFile.courseCode || 'course-file').replace(/[^a-z0-9_-]/gi, '_');
     const isDownload = new URL(req.url).searchParams.get('download') === '1';
     const failedAttachments = attachments.filter((a) => a.status === 'failed');
     const includedCount = attachments.filter((a) => a.status === 'included').length;
+    const clientReport = attachments.map((a) => ({
+      itemIndex: a.itemIndex,
+      itemName: a.itemName,
+      fileName: a.fileName,
+      status: a.status,
+      kind: a.kind,
+      ...(a.status === 'failed' ? { reason: 'File not available. Please re-upload.' } : {}),
+    }));
 
     // Stream PDF in 64KB chunks to support >4.5MB files on Vercel without buffered payload limits
     const CHUNK_SIZE = 64 * 1024;
@@ -85,12 +94,20 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
         'X-Merged-Pdf-Page-Count': String(pageCount),
         'X-Merged-Pdf-Included': String(includedCount),
         'X-Merged-Pdf-Failed': String(failedAttachments.length),
-        'X-Merged-Pdf-Report': encodeURIComponent(JSON.stringify(attachments)),
+        'X-Merged-Pdf-Report': encodeURIComponent(JSON.stringify(clientReport)),
         Vary: 'Cookie'
       }
     });
   } catch (error: any) {
     console.error('Merged PDF API error:', error);
-    return noStoreJson({ error: error.message || 'Unable to generate merged PDF' }, { status: 500 });
+    const isStorageAuthError = error?.name === 'BlobAuthConfigurationError';
+    return noStoreJson(
+      {
+        error: isStorageAuthError
+          ? 'Document storage access is not configured or unavailable. Please contact the administrator.'
+          : 'Unable to generate merged PDF',
+      },
+      { status: 500 }
+    );
   }
 }
