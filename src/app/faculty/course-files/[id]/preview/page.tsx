@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, use } from 'react';
+import { useEffect, useRef, useState, use } from 'react';
 import { Spinner, Alert, Button } from 'react-bootstrap';
 import { generateWholeBreakdown, calcWholeStudentAverages } from '@/lib/rubric-math';
 
@@ -235,7 +235,21 @@ function loadPdfJs(): Promise<any> {
 // so we do not overwhelm the database connection pool on large course files.
 const MAX_PREVIEW_CONCURRENT_FETCHES = 3;
 let activePreviewFetches = 0;
+let pausePreviewFetches = false;
 const previewFetchQueue: Array<() => void> = [];
+
+function drainPreviewQueue() {
+  while (!pausePreviewFetches && activePreviewFetches < MAX_PREVIEW_CONCURRENT_FETCHES) {
+    const next = previewFetchQueue.shift();
+    if (!next) break;
+    next();
+  }
+}
+
+function setPreviewFetchPaused(paused: boolean) {
+  pausePreviewFetches = paused;
+  if (!paused) drainPreviewQueue();
+}
 
 function runWithPreviewConcurrency<T>(task: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -245,11 +259,10 @@ function runWithPreviewConcurrency<T>(task: () => Promise<T>): Promise<T> {
         .then(resolve, reject)
         .finally(() => {
           activePreviewFetches--;
-          const next = previewFetchQueue.shift();
-          if (next) next();
+          drainPreviewQueue();
         });
     };
-    if (activePreviewFetches < MAX_PREVIEW_CONCURRENT_FETCHES) {
+    if (!pausePreviewFetches && activePreviewFetches < MAX_PREVIEW_CONCURRENT_FETCHES) {
       start();
     } else {
       previewFetchQueue.push(start);
@@ -668,8 +681,10 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
   const [downloadingDocx, setDownloadingDocx] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [pdfProgress, setPdfProgress] = useState('');
+  const [downloadError, setDownloadError] = useState<'pdf' | 'docx' | null>(null);
   const [pdfWarnings, setPdfWarnings] = useState<Array<{ itemIndex: number; fileName: string; reason?: string }>>([]);
   const [mobileScale, setMobileScale] = useState(1);
+  const pdfRequestInFlightRef = useRef(false);
 
   // Scale preview pages to fit mobile screen width
   useEffect(() => {
@@ -693,6 +708,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
 
   const handleDownloadDocx = async (codeName: string) => {
     setDownloadingDocx(true);
+    setDownloadError(null);
     try {
       const res = await fetch(`/api/course-files/${courseFileId}/merged-report`);
       if (!res.ok) {
@@ -709,19 +725,25 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (err: any) {
-      alert(err.message || 'Error downloading DOCX');
+      console.error('DOCX download error:', err);
+      setDownloadError('docx');
     } finally {
       setDownloadingDocx(false);
     }
   };
 
   const handleDownloadPdf = async () => {
+    if (pdfRequestInFlightRef.current) return;
+    pdfRequestInFlightRef.current = true;
     setGeneratingPdf(true);
     setPdfProgress('Generating & downloading merged PDF…');
+    setDownloadError(null);
     setPdfWarnings([]);
+    setPreviewFetchPaused(true);
     try {
       const res = await fetch(`/api/course-files/${courseFileId}/merged-pdf?download=1`, {
         credentials: 'include',
+        cache: 'no-store',
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
@@ -753,10 +775,12 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (err: any) {
       console.error('PDF generation error:', err);
-      alert('Error generating PDF: ' + (err.message || 'Unknown error'));
+      setDownloadError('pdf');
     } finally {
+      pdfRequestInFlightRef.current = false;
       setGeneratingPdf(false);
       setPdfProgress('');
+      setPreviewFetchPaused(false);
     }
   };
 
@@ -890,6 +914,21 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
           </Button>
         </div>
       </div>
+
+      {downloadError && (
+        <div className="no-print mx-auto mt-3 px-3" style={{ maxWidth: '860px' }}>
+          <Alert variant="danger" dismissible onClose={() => setDownloadError(null)} className="mb-0 py-2 small shadow-sm d-flex align-items-center justify-content-between gap-2">
+            <span>Download failed. Please try again.</span>
+            <Button
+              size="sm"
+              variant="outline-danger"
+              onClick={() => (downloadError === 'docx' ? handleDownloadDocx(cf?.courseCode) : handleDownloadPdf())}
+            >
+              Retry
+            </Button>
+          </Alert>
+        </div>
+      )}
 
       {pdfWarnings.length > 0 && (
         <div className="no-print mx-auto mt-3 px-3" style={{ maxWidth: '860px' }}>
