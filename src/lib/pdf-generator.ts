@@ -341,7 +341,7 @@ function collectUniqueEntries(
   })();
 
   const addEntry = (url?: string, fileName?: string) => {
-    if (!url && !fileName) return;
+    if (!url || !String(url).trim()) return;
     if (isInternalRecord(url, fileName)) return;
     if (hasStructuredTableData) {
       const target = String(fileName || url || '').toLowerCase();
@@ -349,9 +349,7 @@ function collectUniqueEntries(
         return;
       }
     }
-    if (url || fileName) {
-      entries.push({ url, fileName });
-    }
+    entries.push({ url, fileName });
   };
 
   if (item?.fileUrl || item?.fileName) addEntry(item.fileUrl, item.fileName);
@@ -517,6 +515,17 @@ const standardTableLayout = {
   paddingBottom: () => 3
 };
 
+const compactTableLayout = {
+  hLineWidth: () => 0.8,
+  vLineWidth: () => 0.8,
+  hLineColor: () => '#000000',
+  vLineColor: () => '#000000',
+  paddingLeft: () => 2,
+  paddingRight: () => 2,
+  paddingTop: () => 2.5,
+  paddingBottom: () => 2.5
+};
+
 export interface MergedAttachmentReportItem {
   itemIndex: number;
   itemName: string;
@@ -604,11 +613,23 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
 
   const mergedDoc = await PDFDocument.create();
 
-  async function appendPdfMakeDoc(docContent: any[], pageOrientation?: 'portrait' | 'landscape') {
+  async function appendPdfMakeDoc(
+    docContent: any[],
+    pageOrientation?: 'portrait' | 'landscape',
+    withRunningHeader = false
+  ) {
     const docDef: any = {
       pageSize: 'A4',
       ...(pageOrientation ? { pageOrientation } : {}),
-      pageMargins: [35, 35, 35, 35],
+      pageMargins: withRunningHeader ? [28, 72, 28, 28] : [35, 35, 35, 35],
+      ...(withRunningHeader
+        ? {
+            header: {
+              margin: [28, 16, 28, 0],
+              stack: [buildPageHeader(schoolName, hasLogo, hasSchoolLogo)],
+            },
+          }
+        : {}),
       defaultStyle: {
         font: 'Roboto',
         fontSize: 10,
@@ -905,12 +926,12 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     ];
 
     const structuredContent: any[] = [];
+    const wideStructuredChunks: Array<{ orientation: 'portrait' | 'landscape'; content: any[] }> = [];
     let hasStructuredContent = false;
 
     if (item.index === 1) {
       const item1Sub = subs(1);
-      const item1Mode = item1Sub?.item1Mode || 'TEXT';
-      if (item1Sub && item1Mode !== 'UPLOAD') {
+      if (item1Sub) {
         const subKeys = ['vision', 'mission', 'deptVision', 'deptMission', 'peo', 'pso', 'po'] as const;
         const hasText = subKeys.some((sk) => item1Sub[sk]?.textContent?.trim());
         const customSecs: any[] = Array.isArray(item1Sub.customSections) ? item1Sub.customSections : [];
@@ -1179,216 +1200,219 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
 
       if (studentRows.length > 0) {
         hasStructuredContent = true;
-        structuredContent.push(
-          { text: 'CE — Continuous Evaluation (Laboratory)', fontSize: 11, bold: true, color: '#1e293b', margin: [0, 4, 0, 6] },
-          { text: '2.1 Practical Marks Table (Out of 10 per Practical) (Term Work)', fontSize: 9.5, bold: true, margin: [0, 2, 0, 4] },
-          {
-            margin: [0, 0, 0, 12],
-            table: {
-              headerRows: 1,
-              dontBreakRows: true,
-              keepWithHeaderRows: 1,
-              widths: [28, '*', 70, ...Array.from({ length: numP }, () => 20), 40, 40],
-              body: [
-                [
-                  { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  ...Array.from({ length: numP }, (_, i) => ({ text: `P${i + 1}`, bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 })),
-                  { text: 'Avg 10', bold: true, alignment: 'center', fillColor: '#e0f2fe', fontSize: 8 },
-                  { text: 'Avg 20', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
-                ],
-                ...studentRows.map((st: any) => {
-                  const { avg10, avg20 } = calcStudentAverages(st, numP);
-                  const pCols = Array.from({ length: numP }, (_, pi) => ({
-                    text: String(st.practicals?.[`P${pi + 1}`] ?? 0),
-                    alignment: 'center',
-                    fontSize: 8
-                  }));
-                  return [
-                    { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
-                    { text: st.name || '—', fontSize: 8 },
-                    { text: st.enrolmentNumber || '—', alignment: 'center', fontSize: 8 },
-                    ...pCols,
-                    { text: String(avg10), bold: true, color: '#0284c7', alignment: 'center', fontSize: 8 },
-                    { text: String(avg20), bold: true, color: '#b45309', alignment: 'center', fontSize: 8 }
-                  ];
-                })
-              ]
-            },
-            layout: standardTableLayout
-          }
-        );
+        const is21Landscape = numP > 4;
+        const pColWidth = numP >= 8 ? 22 : 25;
+        const pFontSize = numP >= 8 ? 7.5 : 8;
+        const sec21Widths = [26, '*', 76, ...Array.from({ length: numP }, () => pColWidth), 36, 36];
 
-        structuredContent.push(
-          { text: '2.2 Practicals Auto-Generated 4-Criteria Breakdown Table', fontSize: 9.5, bold: true, margin: [0, 4, 0, 4] },
-          {
-            margin: [0, 0, 0, 12],
-            table: {
-              headerRows: 1,
-              dontBreakRows: true,
-              keepWithHeaderRows: 1,
-              widths: [28, '*', 70, 36, 36, 36, 36, 36],
-              body: [
-                [
-                  { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'A (Und.)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'B (Perf.)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'C (Rec.)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'D (Viva)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
-                ],
-                ...studentRows.map((st: any) => {
-                  const { avg20 } = calcStudentAverages(st, numP);
-                  const bd = generateBreakdown(avg20, `${st.studentId}-ce-prac`);
-                  return [
-                    { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
-                    { text: st.name || '—', fontSize: 8 },
-                    { text: st.enrolmentNumber || '—', alignment: 'center', fontSize: 8 },
-                    { text: String(bd.a), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.b), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.c), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.d), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.total), bold: true, color: '#0f766e', alignment: 'center', fontSize: 8 }
-                  ];
-                })
-              ]
-            },
-            layout: standardTableLayout
-          }
-        );
+        wideStructuredChunks.push({
+          orientation: is21Landscape ? 'landscape' : 'portrait',
+          content: [
+            { text: `${item.index}. ${item.name.toUpperCase()}`, fontSize: 12, bold: true, decoration: 'underline', margin: [0, 0, 0, 8] },
+            { text: 'CE — Continuous Evaluation (Laboratory)', fontSize: 11, bold: true, color: '#1e293b', margin: [0, 2, 0, 6] },
+            { text: '2.1 Practical Marks Table (Out of 10 per Practical) (Term Work)', fontSize: 9.5, bold: true, margin: [0, 2, 0, 4] },
+            {
+              margin: [0, 0, 0, 12],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: sec21Widths,
+                body: [
+                  [
+                    { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: pFontSize },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: pFontSize },
+                    { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: pFontSize },
+                    ...Array.from({ length: numP }, (_, i) => ({ text: `P${i + 1}`, bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: pFontSize })),
+                    { text: 'Avg 10', bold: true, alignment: 'center', fillColor: '#e0f2fe', fontSize: pFontSize },
+                    { text: 'Avg 20', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: pFontSize }
+                  ],
+                  ...studentRows.map((st: any) => {
+                    const { avg10, avg20 } = calcStudentAverages(st, numP);
+                    const pCols = Array.from({ length: numP }, (_, pi) => ({
+                      text: String(st.practicals?.[`P${pi + 1}`] ?? 0),
+                      alignment: 'center',
+                      fontSize: pFontSize
+                    }));
+                    return [
+                      { text: st.batch || 'A', alignment: 'center', fontSize: pFontSize },
+                      { text: st.name || '—', alignment: 'left', fontSize: pFontSize },
+                      { text: st.enrolmentNumber || '—', alignment: 'center', fontSize: pFontSize },
+                      ...pCols,
+                      { text: String(avg10), bold: true, color: '#0284c7', alignment: 'center', fontSize: pFontSize },
+                      { text: String(avg20), bold: true, color: '#b45309', alignment: 'center', fontSize: pFontSize }
+                    ];
+                  })
+                ]
+              },
+              layout: compactTableLayout
+            }
+          ]
+        });
 
-        structuredContent.push(
-          { text: '2.3 Internal Viva Evaluation & Auto-Breakdown (Score out of 20)', fontSize: 9.5, bold: true, margin: [0, 4, 0, 4] },
-          {
-            margin: [0, 0, 0, 12],
-            table: {
-              headerRows: 1,
-              dontBreakRows: true,
-              keepWithHeaderRows: 1,
-              widths: [28, '*', 70, 45, 26, 26, 26, 26, 36],
-              body: [
-                [
-                  { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Int Viva (20)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'C', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'D', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
-                ],
-                ...studentRows.map((st: any) => {
-                  const mark = st.internalViva ?? 0;
-                  const bd = generateBreakdown(mark, `${st.studentId}-ce-iv`);
-                  const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
-                  return [
-                    { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
-                    { text: st.name || '—', fontSize: 8 },
-                    { text: enrol, alignment: 'center', fontSize: 8 },
-                    { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
-                    { text: String(bd.a), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.b), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.c), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.d), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.total), bold: true, color: '#0f766e', alignment: 'center', fontSize: 8 }
-                  ];
-                })
-              ]
+        wideStructuredChunks.push({
+          orientation: 'portrait',
+          content: [
+            { text: '2.2 Practicals Auto-Generated 4-Criteria Breakdown Table', fontSize: 9.5, bold: true, margin: [0, 4, 0, 4] },
+            {
+              margin: [0, 0, 0, 12],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: [26, '*', 76, 36, 36, 36, 36, 36],
+                body: [
+                  [
+                    { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'A (Und.)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'B (Perf.)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'C (Rec.)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'D (Viva)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
+                  ],
+                  ...studentRows.map((st: any) => {
+                    const { avg20 } = calcStudentAverages(st, numP);
+                    const bd = generateBreakdown(avg20, `${st.studentId}-ce-prac`);
+                    return [
+                      { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
+                      { text: st.name || '—', alignment: 'left', fontSize: 8 },
+                      { text: st.enrolmentNumber || '—', alignment: 'center', fontSize: 8 },
+                      { text: String(bd.a), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.b), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.c), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.d), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.total), bold: true, color: '#0f766e', alignment: 'center', fontSize: 8 }
+                    ];
+                  })
+                ]
+              },
+              layout: compactTableLayout
             },
-            layout: standardTableLayout
-          }
-        );
-
-        structuredContent.push(
-          { text: 'ESE — End Semester Exam (Laboratory)', fontSize: 11, bold: true, color: '#1e293b', margin: [0, 8, 0, 6] },
-          { text: '3.1 Performance / Quiz Evaluation & Auto-Breakdown (Score out of 30)', fontSize: 9.5, bold: true, margin: [0, 2, 0, 4] },
-          {
-            margin: [0, 0, 0, 12],
-            table: {
-              headerRows: 1,
-              dontBreakRows: true,
-              keepWithHeaderRows: 1,
-              widths: [28, '*', 70, 50, 26, 26, 26, 26, 36],
-              body: [
-                [
-                  { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Perf/Quiz (30)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'C', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'D', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
-                ],
-                ...studentRows.map((st: any) => {
-                  const mark = st.esePerformance ?? 0;
-                  const bd = generateBreakdown(mark, `${st.studentId}-ese-pq`, 30);
-                  const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
-                  return [
-                    { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
-                    { text: st.name || '—', fontSize: 8 },
-                    { text: enrol, alignment: 'center', fontSize: 8 },
-                    { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
-                    { text: String(bd.a), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.b), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.c), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.d), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.total), bold: true, color: '#15803d', alignment: 'center', fontSize: 8 }
-                  ];
-                })
-              ]
+            { text: '2.3 Internal Viva Evaluation & Auto-Breakdown (Score out of 20)', fontSize: 9.5, bold: true, margin: [0, 4, 0, 4] },
+            {
+              margin: [0, 0, 0, 12],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: [26, '*', 76, 46, 26, 26, 26, 26, 36],
+                body: [
+                  [
+                    { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Int Viva (20)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'C', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'D', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
+                  ],
+                  ...studentRows.map((st: any) => {
+                    const mark = st.internalViva ?? 0;
+                    const bd = generateBreakdown(mark, `${st.studentId}-ce-iv`);
+                    const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
+                    return [
+                      { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
+                      { text: st.name || '—', alignment: 'left', fontSize: 8 },
+                      { text: enrol, alignment: 'center', fontSize: 8 },
+                      { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
+                      { text: String(bd.a), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.b), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.c), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.d), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.total), bold: true, color: '#0f766e', alignment: 'center', fontSize: 8 }
+                    ];
+                  })
+                ]
+              },
+              layout: compactTableLayout
             },
-            layout: standardTableLayout
-          }
-        );
-
-        structuredContent.push(
-          { text: '3.2 External Viva Evaluation & Auto-Breakdown (Score out of 30)', fontSize: 9.5, bold: true, margin: [0, 4, 0, 4] },
-          {
-            margin: [0, 0, 0, 12],
-            table: {
-              headerRows: 1,
-              dontBreakRows: true,
-              keepWithHeaderRows: 1,
-              widths: [28, '*', 70, 50, 26, 26, 26, 26, 36],
-              body: [
-                [
-                  { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Ext Viva (30)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'C', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'D', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
-                  { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
-                ],
-                ...studentRows.map((st: any) => {
-                  const mark = st.eseExternalViva ?? st.eseViva ?? 0;
-                  const bd = generateBreakdown(mark, `${st.studentId}-ese-ev`, 30);
-                  const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
-                  return [
-                    { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
-                    { text: st.name || '—', fontSize: 8 },
-                    { text: enrol, alignment: 'center', fontSize: 8 },
-                    { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
-                    { text: String(bd.a), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.b), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.c), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.d), alignment: 'center', fontSize: 8 },
-                    { text: String(bd.total), bold: true, color: '#15803d', alignment: 'center', fontSize: 8 }
-                  ];
-                })
-              ]
+            { text: 'ESE — End Semester Exam (Laboratory)', fontSize: 11, bold: true, color: '#1e293b', margin: [0, 8, 0, 6] },
+            { text: '3.1 Performance / Quiz Evaluation & Auto-Breakdown (Score out of 30)', fontSize: 9.5, bold: true, margin: [0, 2, 0, 4] },
+            {
+              margin: [0, 0, 0, 12],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: [26, '*', 76, 48, 26, 26, 26, 26, 36],
+                body: [
+                  [
+                    { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Perf/Quiz (30)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'C', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'D', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
+                  ],
+                  ...studentRows.map((st: any) => {
+                    const mark = st.esePerformance ?? 0;
+                    const bd = generateBreakdown(mark, `${st.studentId}-ese-pq`, 30);
+                    const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
+                    return [
+                      { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
+                      { text: st.name || '—', alignment: 'left', fontSize: 8 },
+                      { text: enrol, alignment: 'center', fontSize: 8 },
+                      { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
+                      { text: String(bd.a), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.b), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.c), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.d), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.total), bold: true, color: '#15803d', alignment: 'center', fontSize: 8 }
+                    ];
+                  })
+                ]
+              },
+              layout: compactTableLayout
             },
-            layout: standardTableLayout
-          }
-        );
+            { text: '3.2 External Viva Evaluation & Auto-Breakdown (Score out of 30)', fontSize: 9.5, bold: true, margin: [0, 4, 0, 4] },
+            {
+              margin: [0, 0, 0, 12],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: [26, '*', 76, 48, 26, 26, 26, 26, 36],
+                body: [
+                  [
+                    { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Enrollment No.', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Ext Viva (30)', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'A', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'B', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'C', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'D', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8 },
+                    { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8 }
+                  ],
+                  ...studentRows.map((st: any) => {
+                    const mark = st.eseExternalViva ?? st.eseViva ?? 0;
+                    const bd = generateBreakdown(mark, `${st.studentId}-ese-ev`, 30);
+                    const enrol = st.enrolmentNumber && st.enrolmentNumber !== '—' && String(st.enrolmentNumber).trim() ? st.enrolmentNumber : '-';
+                    return [
+                      { text: st.batch || 'A', alignment: 'center', fontSize: 8 },
+                      { text: st.name || '—', alignment: 'left', fontSize: 8 },
+                      { text: enrol, alignment: 'center', fontSize: 8 },
+                      { text: String(mark), bold: true, alignment: 'center', fontSize: 8 },
+                      { text: String(bd.a), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.b), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.c), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.d), alignment: 'center', fontSize: 8 },
+                      { text: String(bd.total), bold: true, color: '#15803d', alignment: 'center', fontSize: 8 }
+                    ];
+                  })
+                ]
+              },
+              layout: compactTableLayout
+            }
+          ]
+        });
       }
     } else if (item.index === 9) {
       const item9Sub = subs(9);
@@ -1400,45 +1424,53 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
 
       if (students.length > 0) {
         hasStructuredContent = true;
+        const is9Landscape = criteria.length > 5;
+        const crFontSize = criteria.length > 5 ? 8 : 8.5;
         const crHeaders = criteria.map((cr: any) => ({
           text: cr.label,
           bold: true,
           alignment: 'center',
           fillColor: '#f5f5f5',
-          fontSize: 8.5
+          fontSize: crFontSize
         }));
-        const crWidths = criteria.map(() => 45);
+        const crWidths = criteria.map(() => (criteria.length > 5 ? 46 : 50));
 
-        structuredContent.push({
-          margin: [0, 0, 0, 14],
-          table: {
-            headerRows: 1,
-            dontBreakRows: true,
-            keepWithHeaderRows: 1,
-            widths: [25, 80, '*', ...crWidths],
-            body: [
-              [
-                { text: 'Sr', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8.5 },
-                { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8.5 },
-                { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8.5 },
-                ...crHeaders
-              ],
-              ...students.map((st: any, i: number) => {
-                const crCols = criteria.map((cr: any) => ({
-                  text: String(st.marks?.[cr.id] ?? '—'),
-                  alignment: 'center',
-                  fontSize: 8.5
-                }));
-                return [
-                  { text: String(i + 1), alignment: 'center', fontSize: 8.5 },
-                  { text: st.enrolmentNumber || st.studentId || '—', alignment: 'center', fontSize: 8.5 },
-                  { text: st.name || st.studentName || '—', fontSize: 8.5 },
-                  ...crCols
-                ];
-              })
-            ]
-          },
-          layout: standardTableLayout
+        wideStructuredChunks.push({
+          orientation: is9Landscape ? 'landscape' : 'portrait',
+          content: [
+            { text: `${item.index}. ${item.name.toUpperCase()}`, fontSize: 12, bold: true, decoration: 'underline', margin: [0, 0, 0, 10] },
+            {
+              margin: [0, 0, 0, 14],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: [24, 78, '*', ...crWidths],
+                body: [
+                  [
+                    { text: 'Sr', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: crFontSize },
+                    { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: crFontSize },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: crFontSize },
+                    ...crHeaders
+                  ],
+                  ...students.map((st: any, i: number) => {
+                    const crCols = criteria.map((cr: any) => ({
+                      text: String(st.marks?.[cr.id] ?? '—'),
+                      alignment: 'center',
+                      fontSize: crFontSize
+                    }));
+                    return [
+                      { text: String(i + 1), alignment: 'center', fontSize: crFontSize },
+                      { text: st.enrolmentNumber || st.studentId || '—', alignment: 'center', fontSize: crFontSize },
+                      { text: st.name || st.studentName || '—', alignment: 'left', fontSize: crFontSize },
+                      ...crCols
+                    ];
+                  })
+                ]
+              },
+              layout: compactTableLayout
+            }
+          ]
         });
       }
     } else if (item.index === 11 || item.index === 12) {
@@ -1447,68 +1479,83 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
       if (students.length > 0) {
         hasStructuredContent = true;
         const qKeys = Object.keys(students[0] || {}).filter((k) => /^q\d+$/i.test(k));
+        const isWideMarks = qKeys.length > 6;
+        const qFontSize = isWideMarks ? 8 : 8.5;
         const qHeaders = qKeys.map((q) => ({
           text: q.toUpperCase(),
           bold: true,
           alignment: 'center',
           fillColor: '#f5f5f5',
-          fontSize: 8.5
+          fontSize: qFontSize
         }));
-        const qWidths = qKeys.map(() => 30);
+        const qWidths = qKeys.map(() => (isWideMarks ? 30 : 34));
 
-        structuredContent.push({
-          margin: [0, 0, 0, 14],
-          table: {
-            headerRows: 1,
-            dontBreakRows: true,
-            keepWithHeaderRows: 1,
-            widths: [25, 80, '*', ...qWidths, 35],
-            body: [
-              [
-                { text: 'Sr', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8.5 },
-                { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8.5 },
-                { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8.5 },
-                ...qHeaders,
-                { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8.5 }
-              ],
-              ...students.map((st: any, i: number) => {
-                const qCols = qKeys.map((q) => ({
-                  text: String(st[q] ?? '—'),
-                  alignment: 'center',
-                  fontSize: 8.5
-                }));
-                return [
-                  { text: String(i + 1), alignment: 'center', fontSize: 8.5 },
-                  { text: st.enrolmentNumber || st.studentId || '—', alignment: 'center', fontSize: 8.5 },
-                  { text: st.name || st.studentName || '—', fontSize: 8.5 },
-                  ...qCols,
-                  { text: String(st.total ?? '—'), bold: true, alignment: 'center', fontSize: 8.5 }
-                ];
-              })
-            ]
-          },
-          layout: standardTableLayout
+        wideStructuredChunks.push({
+          orientation: isWideMarks ? 'landscape' : 'portrait',
+          content: [
+            { text: `${item.index}. ${item.name.toUpperCase()}`, fontSize: 12, bold: true, decoration: 'underline', margin: [0, 0, 0, 10] },
+            {
+              margin: [0, 0, 0, 14],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: [24, 78, '*', ...qWidths, 38],
+                body: [
+                  [
+                    { text: 'Sr', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: qFontSize },
+                    { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: qFontSize },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: qFontSize },
+                    ...qHeaders,
+                    { text: 'Total', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: qFontSize }
+                  ],
+                  ...students.map((st: any, i: number) => {
+                    const qCols = qKeys.map((q) => ({
+                      text: String(st[q] ?? '—'),
+                      alignment: 'center',
+                      fontSize: qFontSize
+                    }));
+                    return [
+                      { text: String(i + 1), alignment: 'center', fontSize: qFontSize },
+                      { text: st.enrolmentNumber || st.studentId || '—', alignment: 'center', fontSize: qFontSize },
+                      { text: st.name || st.studentName || '—', alignment: 'left', fontSize: qFontSize },
+                      ...qCols,
+                      { text: String(st.total ?? '—'), bold: true, alignment: 'center', fontSize: qFontSize }
+                    ];
+                  })
+                ]
+              },
+              layout: compactTableLayout
+            }
+          ]
         });
       }
     }
 
-    const item1Mode = item.index === 1 ? (sb?.item1Mode || 'TEXT') : null;
-    const allowItemAttachments = item.index !== 1 || item1Mode === 'UPLOAD';
+    const allowItemAttachments = true;
 
     if (hasStructuredContent) {
-      pendingPdfMakeContent.push(
-        ...itemDividerContent,
-        { text: '', pageBreak: 'before' },
-        buildPageHeader(schoolName, hasLogo, hasSchoolLogo),
-        {
-          text: `${item.index}. ${item.name.toUpperCase()}`,
-          fontSize: 12,
-          bold: true,
-          decoration: 'underline',
-          margin: [0, 0, 0, 14]
-        },
-        ...structuredContent
-      );
+      if (wideStructuredChunks.length > 0) {
+        pendingPdfMakeContent.push(...itemDividerContent);
+        await flushPendingPdfMake();
+        for (const chunk of wideStructuredChunks) {
+          await appendPdfMakeDoc(chunk.content, chunk.orientation, true);
+        }
+      } else {
+        pendingPdfMakeContent.push(
+          ...itemDividerContent,
+          { text: '', pageBreak: 'before' },
+          buildPageHeader(schoolName, hasLogo, hasSchoolLogo),
+          {
+            text: `${item.index}. ${item.name.toUpperCase()}`,
+            fontSize: 12,
+            bold: true,
+            decoration: 'underline',
+            margin: [0, 0, 0, 14]
+          },
+          ...structuredContent
+        );
+      }
       if (allowItemAttachments && uploadedBuffers.length > 0) {
         await flushPendingPdfMake();
         await appendRawBuffers(item.index, item.name, uploadedBuffers);
