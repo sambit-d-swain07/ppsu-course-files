@@ -4,6 +4,28 @@ import { useEffect, useRef, useState, use } from 'react';
 import { Spinner, Alert, Button } from 'react-bootstrap';
 import { generateWholeBreakdown, calcWholeStudentAverages } from '@/lib/rubric-math';
 
+function sanitizeDisplayFileName(name?: string, fallback = 'Document'): string {
+  const cleaned = String(name || '').trim();
+  if (!cleaned || /^file_\d+/i.test(cleaned)) return fallback;
+  return cleaned;
+}
+
+function InlineMissingFileNotice({ name, onRetry }: { name?: string; onRetry?: () => void }) {
+  const displayName = sanitizeDisplayFileName(name);
+  return (
+    <div style={{ width: '100%', maxWidth: '860px', margin: '10px auto', padding: '12px 16px', background: '#fff5f5', border: '1px solid #feb2b2', borderRadius: '6px', textAlign: 'center', boxSizing: 'border-box' }}>
+      <span style={{ fontWeight: 'bold', fontSize: '13px', color: '#9b2c2c' }}>
+        {displayName} - File not available. Please re-upload.
+      </span>
+      {onRetry && (
+        <Button size="sm" variant="outline-primary" className="ms-3" onClick={onRetry}>
+          Retry
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function decodeHtmlEntities(input?: string | null): string {
   if (!input) return '';
   return String(input)
@@ -400,16 +422,10 @@ function PdfPagesViewer({ url, name }: { url: string; name?: string }) {
   );
 
   if (error || pages.length === 0) return (
-    <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-      <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c', marginBottom: '6px' }}>
-        {name || 'Document'} — File not available. Please re-upload.
-      </div>
-      {error === 'temporary-error' && (
-        <Button size="sm" variant="outline-primary" className="mt-2" onClick={() => setRetryTick((t) => t + 1)}>
-          Retry Loading File
-        </Button>
-      )}
-    </div>
+    <InlineMissingFileNotice
+      name={name}
+      onRetry={error === 'temporary-error' ? () => setRetryTick((t) => t + 1) : undefined}
+    />
   );
 
   return (
@@ -461,14 +477,10 @@ function ImagePreviewPage({ url, name }: { url: string; name?: string }) {
 
   if (error) {
     return (
-      <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-        <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c' }}>
-          {name || 'Image'} — File not available. Please re-upload.
-        </div>
-        {error === 'temporary-error' && (
-          <Button size="sm" variant="outline-primary" className="mt-2" onClick={() => setRetryTick((t) => t + 1)}>Retry</Button>
-        )}
-      </div>
+      <InlineMissingFileNotice
+        name={name || 'Image'}
+        onRetry={error === 'temporary-error' ? () => setRetryTick((t) => t + 1) : undefined}
+      />
     );
   }
   if (!imgSrc) {
@@ -554,13 +566,7 @@ function CsvPreviewPage({ url, name }: { url: string; name?: string }) {
   }, [url]);
 
   if (failed) {
-    return (
-      <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-        <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c' }}>
-          {name || 'Document'} — File not available. Please re-upload.
-        </div>
-      </div>
-    );
+    return <InlineMissingFileNotice name={name} />;
   }
 
   if (rows === null) {
@@ -573,13 +579,7 @@ function CsvPreviewPage({ url, name }: { url: string; name?: string }) {
   }
 
   if (rows.length === 0) {
-    return (
-      <div className="preview-page" style={{ ...PAGE, minHeight: '220px', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-        <div style={{ fontWeight: 'bold', fontSize: '14px', color: '#9b2c2c' }}>
-          {name || 'Document'} — File not available. Please re-upload.
-        </div>
-      </div>
-    );
+    return <InlineMissingFileNotice name={name} />;
   }
 
   return (
@@ -916,7 +916,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
       </div>
 
       {downloadError && (
-        <div className="no-print mx-auto mt-3 px-3" style={{ maxWidth: '860px' }}>
+        <div className="no-print sticky-top mx-auto mt-2 px-3" style={{ maxWidth: '860px', top: '62px', zIndex: 99 }}>
           <Alert variant="danger" dismissible onClose={() => setDownloadError(null)} className="mb-0 py-2 small shadow-sm d-flex align-items-center justify-content-between gap-2">
             <span>Download failed. Please try again.</span>
             <Button

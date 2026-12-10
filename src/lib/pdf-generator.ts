@@ -778,20 +778,29 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     return successAny;
   }
 
+  function sanitizeDisplayFileName(fileName?: string, itemName?: string): string {
+    const cleaned = String(fileName || '').trim();
+    if (!cleaned || /^file_\d+/i.test(cleaned)) {
+      return itemName || 'Document';
+    }
+    return cleaned;
+  }
+
   function buildMissingNotice(itemName: string, fileName?: string) {
-    const displayLabel = fileName ? `${fileName} — File not available. Please re-upload.` : `${itemName} — File not available. Please re-upload.`;
+    const safeName = sanitizeDisplayFileName(fileName, itemName);
+    const displayLabel = `${safeName} - File not available. Please re-upload.`;
     return [
       {
-        margin: [0, 16, 0, 0],
+        margin: [0, 8, 0, 4],
         table: {
           widths: ['*'],
           body: [
             [
               {
                 fillColor: '#fff5f5',
-                margin: [14, 14, 14, 14],
+                margin: [10, 8, 10, 8],
                 stack: [
-                  { text: displayLabel, bold: true, fontSize: 10, color: '#9b2c2c', alignment: 'center' }
+                  { text: displayLabel, bold: true, fontSize: 9.5, color: '#9b2c2c', alignment: 'center' }
                 ]
               }
             ]
@@ -921,7 +930,8 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
         fontSize: 22,
         bold: true,
         alignment: 'center',
-        margin: [0, 260, 0, 0]
+        margin: [0, 260, 0, 0],
+        pageBreak: 'before'
       }
     ];
 
@@ -1534,8 +1544,20 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
 
     const allowItemAttachments = true;
 
+    const missingNotices =
+      allowItemAttachments && failedFiles.length > 0
+        ? failedFiles.flatMap((ff) => {
+            const fname = sanitizeDisplayFileName(ff.fileName || db?.fileName || sb?.fileName, item.name);
+            attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
+            return buildMissingNotice(item.name, fname);
+          })
+        : [];
+
     if (hasStructuredContent) {
       if (wideStructuredChunks.length > 0) {
+        if (missingNotices.length > 0) {
+          wideStructuredChunks[wideStructuredChunks.length - 1].content.push(...missingNotices);
+        }
         pendingPdfMakeContent.push(...itemDividerContent);
         await flushPendingPdfMake();
         for (const chunk of wideStructuredChunks) {
@@ -1553,49 +1575,34 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
             decoration: 'underline',
             margin: [0, 0, 0, 14]
           },
-          ...structuredContent
+          ...structuredContent,
+          ...missingNotices
         );
       }
       if (allowItemAttachments && uploadedBuffers.length > 0) {
         await flushPendingPdfMake();
         await appendRawBuffers(item.index, item.name, uploadedBuffers);
       }
-      if (allowItemAttachments && failedFiles.length > 0) {
-        for (const ff of failedFiles) {
-          const fname = ff.fileName || db?.fileName || sb?.fileName || 'Attachment';
-          attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
-          pendingPdfMakeContent.push(...buildMissingNotice(item.name, fname));
-        }
-      }
     } else if (isUploaded && allowItemAttachments) {
       if (uploadedBuffers.length > 0) {
-        pendingPdfMakeContent.push(...itemDividerContent);
+        if (missingNotices.length > 0) {
+          pendingPdfMakeContent.push(
+            {
+              text: item.name.toUpperCase(),
+              fontSize: 22,
+              bold: true,
+              alignment: 'center',
+              margin: [0, 210, 0, 20],
+              pageBreak: 'before'
+            },
+            ...missingNotices
+          );
+        } else {
+          pendingPdfMakeContent.push(...itemDividerContent);
+        }
         await flushPendingPdfMake();
         await appendRawBuffers(item.index, item.name, uploadedBuffers);
-        if (failedFiles.length > 0) {
-          for (const ff of failedFiles) {
-            const fname = ff.fileName || db?.fileName || sb?.fileName || 'Attachment';
-            attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
-          }
-          pendingPdfMakeContent.push(
-            { text: '', pageBreak: 'before' },
-            buildPageHeader(schoolName, hasLogo, hasSchoolLogo),
-            {
-              text: `${item.index}. ${item.name.toUpperCase()} — MISSING ATTACHMENTS`,
-              fontSize: 12,
-              bold: true,
-              decoration: 'underline',
-              margin: [0, 0, 0, 14]
-            },
-            ...failedFiles.flatMap((ff) => buildMissingNotice(item.name, ff.fileName || db?.fileName || sb?.fileName))
-          );
-        }
       } else {
-        for (const ff of failedFiles) {
-          const fname = ff.fileName || db?.fileName || sb?.fileName || 'Attachment';
-          attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
-        }
-        const failureSummary = failedFiles.map((f) => `${f.fileName || 'file'}: ${f.reason}`).join('; ');
         pendingPdfMakeContent.push(
           ...itemDividerContent,
           { text: '', pageBreak: 'before' },
@@ -1607,7 +1614,9 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
             decoration: 'underline',
             margin: [0, 0, 0, 14]
           },
-          ...buildMissingNotice(item.name, db?.fileName || sb?.fileName)
+          ...(missingNotices.length > 0
+            ? missingNotices
+            : buildMissingNotice(item.name, sanitizeDisplayFileName(db?.fileName || sb?.fileName, item.name)))
         );
       }
     } else {
