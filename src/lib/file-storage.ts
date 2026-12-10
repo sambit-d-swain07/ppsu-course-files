@@ -131,7 +131,10 @@ export async function getFileFromStoreAsync(fileId: string): Promise<StoredFile 
         fileName: dbFile.fileName,
         createdAt: dbFile.createdAt.getTime(),
       };
-      fileStore.set(fileId, dbStored);
+      // Avoid pinning multi-megabyte DB files permanently in serverless memory
+      if (!process.env.VERCEL && buffer.length <= 512 * 1024) {
+        fileStore.set(fileId, dbStored);
+      }
       return dbStored;
     }
   } catch (err) {

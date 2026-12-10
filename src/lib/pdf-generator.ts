@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import { get as blobGet } from '@vercel/blob';
 import { getFileFromStoreAsync } from './file-storage';
 import { SAMPLE_PDF_DATA_URL } from './sample-pdf';
@@ -269,14 +269,9 @@ async function resolveBufferFromUrl(
             if (done) break;
             if (value) chunks.push(value);
           }
-          const totalLength = chunks.reduce((sum, c) => sum + c.length, 0);
-          const merged = new Uint8Array(totalLength);
-          let offset = 0;
-          for (const chunk of chunks) {
-            merged.set(chunk, offset);
-            offset += chunk.length;
-          }
-          return Buffer.from(merged);
+          const combined = Buffer.concat(chunks);
+          chunks.length = 0;
+          return combined;
         })(),
         PER_FILE_TIMEOUT_MS,
         label
@@ -816,6 +811,40 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     ];
   }
 
+  async function drawMissingNoticesOnPage(pageIndex: number, labels: string[]) {
+    if (pageIndex < 0 || pageIndex >= mergedDoc.getPageCount() || labels.length === 0) return;
+    const page = mergedDoc.getPage(pageIndex);
+    const { width } = page.getSize();
+    const font = await mergedDoc.embedFont(StandardFonts.HelveticaBold);
+    const boxWidth = width - 80;
+    const x = 40;
+    let y = 420;
+    for (const label of labels) {
+      const boxHeight = 32;
+      if (y - boxHeight < 40) break;
+      page.drawRectangle({
+        x,
+        y: y - boxHeight,
+        width: boxWidth,
+        height: boxHeight,
+        color: rgb(1, 0.96, 0.96),
+        borderColor: rgb(0.996, 0.698, 0.698),
+        borderWidth: 1,
+      });
+      const fontSize = 9.5;
+      const textWidth = font.widthOfTextAtSize(label, fontSize);
+      const tx = Math.max(x + 10, x + (boxWidth - textWidth) / 2);
+      page.drawText(label, {
+        x: tx,
+        y: y - boxHeight + 11,
+        size: fontSize,
+        font,
+        color: rgb(0.608, 0.173, 0.173),
+      });
+      y -= boxHeight + 8;
+    }
+  }
+
   // 1. COVER PAGE & TABLE OF CONTENTS
   const headerContent: any[] = [
     { text: 'P P SAVANI UNIVERSITY', fontSize: 24, bold: true, alignment: 'center', margin: [0, 35, 0, 8] },
@@ -871,58 +900,13 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     }
   };
 
-  // Collect all unique file entries across all 19 items and fetch in one bounded pool (max 5 concurrent)
-  const itemEntriesList = CHECKLIST_ITEMS.map((item) => {
+  // 2. PROCESS EACH CHECKLIST ITEM SEQUENTIALLY (FETCH ONE FILE AT A TIME TO MINIMIZE MEMORY)
+  for (const item of CHECKLIST_ITEMS) {
     const db = dbi(item.index);
     const sb = subs(item.index);
-    return { item, db, sb, entries: collectUniqueEntries(db, sb, item.index) };
-  });
-
-  const globalEntryMap = new Map<string, { url?: string; fileName?: string }>();
-  for (const { entries } of itemEntriesList) {
-    for (const e of entries) {
-      if (!globalEntryMap.has(e.key)) {
-        globalEntryMap.set(e.key, { url: e.url, fileName: e.fileName });
-      }
-    }
-  }
-
-  const resolvedMap = new Map<string, ResolvedFileResult>();
-  const globalEntries = Array.from(globalEntryMap.entries());
-  const resolvedAll = await mapWithConcurrency(
-    globalEntries,
-    MAX_FETCH_CONCURRENCY,
-    async ([key, entry]) => [key, await resolveBufferFromUrl(entry.url, entry.fileName, options?.oidcToken)] as const
-  );
-  for (const [key, res] of resolvedAll) {
-    resolvedMap.set(key, res);
-  }
-
-  const prefetchedItems = itemEntriesList.map(({ item, db, sb, entries }) => {
-    const uploadedBuffers: Array<{ buffer: Buffer; fileName?: string }> = [];
-    const failedFiles: Array<{ fileName?: string; url?: string; reason: string }> = [];
-    for (const e of entries) {
-      const res = resolvedMap.get(e.key);
-      if (res?.buffer) {
-        uploadedBuffers.push({ buffer: res.buffer, fileName: res.fileName });
-      } else {
-        failedFiles.push({
-          fileName: e.fileName,
-          url: e.url,
-          reason: res?.error || 'Failed to retrieve file',
-        });
-      }
-    }
-    return { item, db, sb, uploadedBuffers, failedFiles };
-  });
-
-  // 2. PROCESS EACH CHECKLIST ITEM SEQUENTIALLY FOR PAGE ORDERING
-  for (const { item, db, sb, uploadedBuffers, failedFiles } of prefetchedItems) {
-    if (failedFiles.length > 0) {
-      console.warn(`[merged-pdf] Item #${item.index} (${item.name}) had ${failedFiles.length} failed file(s):`, failedFiles);
-    }
+    const entries = collectUniqueEntries(db, sb, item.index);
     const dbHasRealFile = Boolean(db?.fileName && !String(db.fileName).toLowerCase().endsWith('structured-data.json'));
-    const isUploaded = Boolean(db?.status === 'UPLOADED' || dbHasRealFile || db?.fileUrl || db?.sharedFileUrl || uploadedBuffers.length > 0 || failedFiles.length > 0);
+    const isUploaded = Boolean(db?.status === 'UPLOADED' || dbHasRealFile || db?.fileUrl || db?.sharedFileUrl || entries.length > 0);
 
     const itemDividerContent: any[] = [
       {
@@ -1542,22 +1526,29 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
       }
     }
 
-    const allowItemAttachments = true;
-
-    const missingNotices =
-      allowItemAttachments && failedFiles.length > 0
-        ? failedFiles.flatMap((ff) => {
-            const fname = sanitizeDisplayFileName(ff.fileName || db?.fileName || sb?.fileName, item.name);
-            attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason: ff.reason });
-            return buildMissingNotice(item.name, fname);
-          })
-        : [];
+    const streamAndReleaseEntries = async (targetPageIdxForFailure: number) => {
+      const failedLabels: string[] = [];
+      for (const e of entries) {
+        let res: ResolvedFileResult | null = await resolveBufferFromUrl(e.url, e.fileName, options?.oidcToken);
+        if (res?.buffer) {
+          await appendRawBuffers(item.index, item.name, [{ buffer: res.buffer, fileName: res.fileName }]);
+          res.buffer = null;
+        } else {
+          const fname = sanitizeDisplayFileName(e.fileName || db?.fileName || sb?.fileName, item.name);
+          const reason = res?.error || 'Failed to retrieve file';
+          console.warn(`[merged-pdf] Item #${item.index} (${item.name}) failed file:`, { fileName: fname, url: e.url, reason });
+          attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fname, status: 'failed', kind: 'missing', reason });
+          failedLabels.push(`${fname} - File not available. Please re-upload.`);
+        }
+        res = null;
+      }
+      if (failedLabels.length > 0) {
+        await drawMissingNoticesOnPage(targetPageIdxForFailure, failedLabels);
+      }
+    };
 
     if (hasStructuredContent) {
       if (wideStructuredChunks.length > 0) {
-        if (missingNotices.length > 0) {
-          wideStructuredChunks[wideStructuredChunks.length - 1].content.push(...missingNotices);
-        }
         pendingPdfMakeContent.push(...itemDividerContent);
         await flushPendingPdfMake();
         for (const chunk of wideStructuredChunks) {
@@ -1575,34 +1566,23 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
             decoration: 'underline',
             margin: [0, 0, 0, 14]
           },
-          ...structuredContent,
-          ...missingNotices
+          ...structuredContent
         );
-      }
-      if (allowItemAttachments && uploadedBuffers.length > 0) {
         await flushPendingPdfMake();
-        await appendRawBuffers(item.index, item.name, uploadedBuffers);
       }
-    } else if (isUploaded && allowItemAttachments) {
-      if (uploadedBuffers.length > 0) {
-        if (missingNotices.length > 0) {
-          pendingPdfMakeContent.push(
-            {
-              text: item.name.toUpperCase(),
-              fontSize: 22,
-              bold: true,
-              alignment: 'center',
-              margin: [0, 210, 0, 20],
-              pageBreak: 'before'
-            },
-            ...missingNotices
-          );
-        } else {
-          pendingPdfMakeContent.push(...itemDividerContent);
-        }
+      if (entries.length > 0) {
+        const lastContentPageIdx = mergedDoc.getPageCount() - 1;
+        await streamAndReleaseEntries(lastContentPageIdx);
+      }
+    } else if (isUploaded) {
+      if (entries.length > 0) {
+        pendingPdfMakeContent.push(...itemDividerContent);
         await flushPendingPdfMake();
-        await appendRawBuffers(item.index, item.name, uploadedBuffers);
+        const dividerPageIdx = mergedDoc.getPageCount() - 1;
+        await streamAndReleaseEntries(dividerPageIdx);
       } else {
+        const fallbackName = sanitizeDisplayFileName(db?.fileName || sb?.fileName, item.name);
+        attachmentsReport.push({ itemIndex: item.index, itemName: item.name, fileName: fallbackName, status: 'failed', kind: 'missing', reason: 'File not available' });
         pendingPdfMakeContent.push(
           ...itemDividerContent,
           { text: '', pageBreak: 'before' },
@@ -1614,9 +1594,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
             decoration: 'underline',
             margin: [0, 0, 0, 14]
           },
-          ...(missingNotices.length > 0
-            ? missingNotices
-            : buildMissingNotice(item.name, sanitizeDisplayFileName(db?.fileName || sb?.fileName, item.name)))
+          ...buildMissingNotice(item.name, fallbackName)
         );
       }
     } else {
@@ -1663,7 +1641,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
 
   const mergedBytes = await mergedDoc.save();
   return {
-    buffer: Buffer.from(mergedBytes),
+    buffer: Buffer.from(mergedBytes.buffer, mergedBytes.byteOffset, mergedBytes.byteLength),
     pageCount: mergedDoc.getPageCount(),
     attachments: attachmentsReport,
   };

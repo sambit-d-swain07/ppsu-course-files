@@ -922,9 +922,10 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
             <Button
               size="sm"
               variant="outline-danger"
+              disabled={generatingPdf || downloadingDocx}
               onClick={() => (downloadError === 'docx' ? handleDownloadDocx(cf?.courseCode) : handleDownloadPdf())}
             >
-              Retry
+              {generatingPdf ? 'Downloading…' : 'Retry'}
             </Button>
           </Alert>
         </div>

@@ -74,7 +74,7 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
       ...(a.status === 'failed' ? { reason: 'File not available. Please re-upload.' } : {}),
     }));
 
-    // Stream PDF in 64KB chunks using pull() backpressure to support >4.5MB files on Vercel
+    // Stream PDF in 64KB chunks without copying bytes per chunk
     const CHUNK_SIZE = 64 * 1024;
     let offset = 0;
     const stream = new ReadableStream<Uint8Array>({
@@ -84,7 +84,7 @@ export async function GET(req: NextRequest, props: { params: Promise<{ id: strin
           return;
         }
         const end = Math.min(offset + CHUNK_SIZE, pdfBuffer.length);
-        controller.enqueue(new Uint8Array(pdfBuffer.subarray(offset, end)));
+        controller.enqueue(pdfBuffer.subarray(offset, end));
         offset = end;
       },
     });
