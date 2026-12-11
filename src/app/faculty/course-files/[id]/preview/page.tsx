@@ -689,14 +689,7 @@ function UploadedFileEmbeds({ files }: { files: { fileUrl: string; fileName?: st
   return (
     <>
       {files.map((file, i) => (
-        <div key={`${file.fileUrl}-${i}`}>
-          {file.label && (
-            <div style={{ maxWidth: '860px', margin: '10px auto 4px auto', padding: '6px 12px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', fontSize: '12px', fontWeight: 700, color: '#1e3a8a' }}>
-              {file.label}
-            </div>
-          )}
-          <FileEmbed url={file.fileUrl} name={file.fileName} />
-        </div>
+        <FileEmbed key={`${file.fileUrl}-${i}`} url={file.fileUrl} name={file.fileName} />
       ))}
     </>
   );

@@ -379,12 +379,12 @@ function collectUniqueEntries(
       }
     }
     const seenUrls = new Set<string>();
-    const uniqueEntries: Array<{ key: string; url?: string; fileName?: string; label?: string }> = [];
+    const uniqueEntries: Array<{ key: string; url?: string; fileName?: string }> = [];
     for (const e of entries) {
-      const key = `${e.url || ''}__${e.fileName || ''}`;
-      if (seenUrls.has(key)) continue;
-      seenUrls.add(key);
-      uniqueEntries.push({ key, ...e });
+      const normUrl = String(e.url || '').trim();
+      if (!normUrl || seenUrls.has(normUrl)) continue;
+      seenUrls.add(normUrl);
+      uniqueEntries.push({ key: normUrl, url: e.url, fileName: e.fileName });
     }
     return uniqueEntries;
   }
@@ -488,10 +488,10 @@ function collectUniqueEntries(
   const seenUrls = new Set<string>();
   const uniqueEntries: Array<{ key: string; url?: string; fileName?: string }> = [];
   for (const e of entries) {
-    const key = `${e.url || ''}__${e.fileName || ''}`;
-    if (seenUrls.has(key)) continue;
-    seenUrls.add(key);
-    uniqueEntries.push({ key, ...e });
+    const normUrl = String(e.url || '').trim();
+    if (!normUrl || seenUrls.has(normUrl)) continue;
+    seenUrls.add(normUrl);
+    uniqueEntries.push({ key: normUrl, ...e });
   }
   return uniqueEntries;
 }
@@ -661,10 +661,10 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
       pageMargins: withRunningHeader ? [28, 72, 28, 28] : [35, 35, 35, 35],
       ...(withRunningHeader
         ? {
-            header: {
+            header: () => ({
               margin: [28, 16, 28, 0],
               stack: [buildPageHeader(schoolName, hasLogo, hasSchoolLogo)],
-            },
+            }),
           }
         : {}),
       defaultStyle: {
@@ -851,35 +851,6 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
         }
       }
     ];
-  }
-
-  async function drawTeacherLabelOnPage(pageIndex: number, label: string) {
-    if (!label || pageIndex < 0 || pageIndex >= mergedDoc.getPageCount()) return;
-    const page = mergedDoc.getPage(pageIndex);
-    const { width, height } = page.getSize();
-    const font = await mergedDoc.embedFont(StandardFonts.HelveticaBold);
-    const fontSize = 8.5;
-    const textWidth = font.widthOfTextAtSize(label, fontSize);
-    const boxW = Math.min(width - 40, textWidth + 16);
-    const boxH = 18;
-    const x = 20;
-    const y = height - boxH - 12;
-    page.drawRectangle({
-      x,
-      y,
-      width: boxW,
-      height: boxH,
-      color: rgb(0.94, 0.96, 1),
-      borderColor: rgb(0.23, 0.44, 0.78),
-      borderWidth: 0.8,
-    });
-    page.drawText(label, {
-      x: x + 8,
-      y: y + 5.5,
-      size: fontSize,
-      font,
-      color: rgb(0.08, 0.22, 0.45),
-    });
   }
 
   async function drawMissingNoticesOnPage(pageIndex: number, labels: string[]) {
@@ -1640,11 +1611,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
       for (const e of entries) {
         let res: ResolvedFileResult | null = await resolveBufferFromUrl(e.url, e.fileName, options?.oidcToken);
         if (res?.buffer) {
-          const beforePage = mergedDoc.getPageCount();
           await appendRawBuffers(item.index, item.name, [{ buffer: res.buffer, fileName: res.fileName }]);
-          if (e.label && mergedDoc.getPageCount() > beforePage) {
-            await drawTeacherLabelOnPage(beforePage, e.label);
-          }
           res.buffer = null;
         } else {
           const fname = sanitizeDisplayFileName(e.fileName || db?.fileName || sb?.fileName, item.name);
