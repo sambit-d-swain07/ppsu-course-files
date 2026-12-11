@@ -69,7 +69,7 @@ const CHECKLIST_ITEMS = [
   { index: 16, name: 'CO Attainment output sheet' },
   { index: 17, name: 'PO Attainment output sheet' },
   { index: 18, name: 'Action to be taken for next year based on CO attainment' },
-  { index: 19, name: 'Lecture notes (Out of 20 Marks)' }
+  { index: 19, name: 'Lecture notes' }
 ];
 
 function getLogoBase64(): string {
@@ -306,9 +306,11 @@ async function resolveBufferFromUrl(
 function collectUniqueEntries(
   item: any,
   subsObj: any,
-  itemIndex?: number
-): Array<{ key: string; url?: string; fileName?: string }> {
-  const entries: Array<{ url?: string; fileName?: string }> = [];
+  itemIndex?: number,
+  subject?: any,
+  cf?: any
+): Array<{ key: string; url?: string; fileName?: string; label?: string }> {
+  const entries: Array<{ url?: string; fileName?: string; label?: string }> = [];
 
   const isInternalRecord = (url?: string, fileName?: string) => {
     const fn = String(fileName || '').trim().toLowerCase();
@@ -329,23 +331,63 @@ function collectUniqueEntries(
       const hasStudents = Array.isArray(subsObj.students) && subsObj.students.length > 0;
       return hasBatches || hasBatchRows || hasStudents;
     }
-    if (itemIndex === 9) {
+    if (itemIndex === 9 || itemIndex === 15) {
       return Array.isArray(subsObj.students) && subsObj.students.length > 0;
     }
     return false;
   })();
 
-  const addEntry = (url?: string, fileName?: string) => {
+  const addEntry = (url?: string, fileName?: string, label?: string) => {
     if (!url || !String(url).trim()) return;
     if (isInternalRecord(url, fileName)) return;
     if (hasStructuredTableData) {
       const target = String(fileName || url || '').toLowerCase();
-      if (target.endsWith('.csv') || target.endsWith('.json') || target.includes('data:text/csv')) {
+      if (
+        target.endsWith('.csv') ||
+        target.endsWith('.json') ||
+        target.includes('data:text/csv') ||
+        (itemIndex === 15 && /\.(xlsx?|csv)(\?.*)?$/i.test(target))
+      ) {
         return;
       }
     }
-    entries.push({ url, fileName });
+    entries.push({ url, fileName, ...(label ? { label } : {}) });
   };
+
+  if (itemIndex === 2) {
+    const ctName = subject?.courseTeacher?.name || cf?.facultyName || cf?.faculty?.name || 'Course Teacher';
+    const ctLabel = `Course Teacher: ${ctName}`;
+    if (item?.fileUrl || item?.fileName) addEntry(item.fileUrl, item.fileName, ctLabel);
+    if (item?.sharedFileUrl || item?.sharedFileName) addEntry(item.sharedFileUrl, item.sharedFileName, ctLabel);
+    if (subsObj) {
+      if (subsObj.fileUrl || subsObj.fileName) addEntry(subsObj.fileUrl, subsObj.fileName, ctLabel);
+      if (subsObj.sharedFileUrl || subsObj.sharedFileName) addEntry(subsObj.sharedFileUrl, subsObj.sharedFileName, ctLabel);
+      if (subsObj.timetable) addEntry(subsObj.timetable.fileUrl || subsObj.timetable.url, subsObj.timetable.fileName || subsObj.timetable.name, ctLabel);
+      if (subsObj.file) addEntry(subsObj.file.fileUrl || subsObj.file.url, subsObj.file.fileName || subsObj.file.name, ctLabel);
+    }
+    const batchSubs: any[] = Array.isArray(item?.batchSubmissions) ? item.batchSubmissions : [];
+    const batchTeachers: Record<string, string | undefined> = {
+      A: subject?.labTeacherA?.name,
+      B: subject?.labTeacherB?.name,
+      C: subject?.labTeacherC?.name,
+    };
+    for (const batchCode of ['A', 'B', 'C']) {
+      const matches = batchSubs.filter((b: any) => String(b?.batch || '').toUpperCase() === batchCode && b?.fileUrl);
+      for (const b of matches) {
+        const tName = batchTeachers[batchCode] || b.facultyName || `Batch ${batchCode}`;
+        addEntry(b.fileUrl, b.fileName, `Batch ${batchCode} Lab Teacher: ${tName}`);
+      }
+    }
+    const seenUrls = new Set<string>();
+    const uniqueEntries: Array<{ key: string; url?: string; fileName?: string; label?: string }> = [];
+    for (const e of entries) {
+      const key = `${e.url || ''}__${e.fileName || ''}`;
+      if (seenUrls.has(key)) continue;
+      seenUrls.add(key);
+      uniqueEntries.push({ key, ...e });
+    }
+    return uniqueEntries;
+  }
 
   if (item?.fileUrl || item?.fileName) addEntry(item.fileUrl, item.fileName);
   if (item?.sharedFileUrl || item?.sharedFileName) addEntry(item.sharedFileUrl, item.sharedFileName);
@@ -811,6 +853,35 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     ];
   }
 
+  async function drawTeacherLabelOnPage(pageIndex: number, label: string) {
+    if (!label || pageIndex < 0 || pageIndex >= mergedDoc.getPageCount()) return;
+    const page = mergedDoc.getPage(pageIndex);
+    const { width, height } = page.getSize();
+    const font = await mergedDoc.embedFont(StandardFonts.HelveticaBold);
+    const fontSize = 8.5;
+    const textWidth = font.widthOfTextAtSize(label, fontSize);
+    const boxW = Math.min(width - 40, textWidth + 16);
+    const boxH = 18;
+    const x = 20;
+    const y = height - boxH - 12;
+    page.drawRectangle({
+      x,
+      y,
+      width: boxW,
+      height: boxH,
+      color: rgb(0.94, 0.96, 1),
+      borderColor: rgb(0.23, 0.44, 0.78),
+      borderWidth: 0.8,
+    });
+    page.drawText(label, {
+      x: x + 8,
+      y: y + 5.5,
+      size: fontSize,
+      font,
+      color: rgb(0.08, 0.22, 0.45),
+    });
+  }
+
   async function drawMissingNoticesOnPage(pageIndex: number, labels: string[]) {
     if (pageIndex < 0 || pageIndex >= mergedDoc.getPageCount() || labels.length === 0) return;
     const page = mergedDoc.getPage(pageIndex);
@@ -904,7 +975,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
   for (const item of CHECKLIST_ITEMS) {
     const db = dbi(item.index);
     const sb = subs(item.index);
-    const entries = collectUniqueEntries(db, sb, item.index);
+    const entries = collectUniqueEntries(db, sb, item.index, subject, cf);
     const dbHasRealFile = Boolean(db?.fileName && !String(db.fileName).toLowerCase().endsWith('structured-data.json'));
     const isUploaded = Boolean(db?.status === 'UPLOADED' || dbHasRealFile || db?.fileUrl || db?.sharedFileUrl || entries.length > 0);
 
@@ -915,7 +986,7 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
         bold: true,
         alignment: 'center',
         margin: [0, 260, 0, 0],
-        pageBreak: 'before'
+        ...(pendingPdfMakeContent.length > 0 ? { pageBreak: 'before' } : {}),
       }
     ];
 
@@ -1524,6 +1595,44 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
           ]
         });
       }
+    } else if (item.index === 15) {
+      const item15Sub = subs(15);
+      const students15 = Array.isArray(item15Sub?.students) ? item15Sub.students : [];
+      if (students15.length > 0) {
+        hasStructuredContent = true;
+        wideStructuredChunks.push({
+          orientation: 'portrait',
+          content: [
+            { text: `${item.index}. ${item.name.toUpperCase()} — GRADE SHEET & RESULT ANALYSIS`, fontSize: 12, bold: true, decoration: 'underline', margin: [0, 0, 0, 10] },
+            {
+              margin: [0, 0, 0, 14],
+              table: {
+                headerRows: 1,
+                dontBreakRows: true,
+                keepWithHeaderRows: 1,
+                widths: [26, 86, '*', 38, 48],
+                body: [
+                  [
+                    { text: 'Sr', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8.5 },
+                    { text: 'Enrolment No', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8.5 },
+                    { text: 'Student Name', bold: true, alignment: 'left', fillColor: '#f5f5f5', fontSize: 8.5 },
+                    { text: 'Batch', bold: true, alignment: 'center', fillColor: '#f5f5f5', fontSize: 8.5 },
+                    { text: 'Grade', bold: true, alignment: 'center', fillColor: '#fef3c7', fontSize: 8.5 }
+                  ],
+                  ...students15.map((st: any, i: number) => [
+                    { text: String(i + 1), alignment: 'center', fontSize: 8.5 },
+                    { text: st.enrolmentNumber || st.studentId || '—', alignment: 'center', fontSize: 8.5 },
+                    { text: st.name || st.studentName || '—', alignment: 'left', fontSize: 8.5 },
+                    { text: st.batch || 'A', alignment: 'center', fontSize: 8.5 },
+                    { text: String(st.theoryGrade ?? st.grade ?? '—'), bold: true, alignment: 'center', fontSize: 8.5 }
+                  ])
+                ]
+              },
+              layout: compactTableLayout
+            }
+          ]
+        });
+      }
     }
 
     const streamAndReleaseEntries = async (targetPageIdxForFailure: number) => {
@@ -1531,7 +1640,11 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
       for (const e of entries) {
         let res: ResolvedFileResult | null = await resolveBufferFromUrl(e.url, e.fileName, options?.oidcToken);
         if (res?.buffer) {
+          const beforePage = mergedDoc.getPageCount();
           await appendRawBuffers(item.index, item.name, [{ buffer: res.buffer, fileName: res.fileName }]);
+          if (e.label && mergedDoc.getPageCount() > beforePage) {
+            await drawTeacherLabelOnPage(beforePage, e.label);
+          }
           res.buffer = null;
         } else {
           const fname = sanitizeDisplayFileName(e.fileName || db?.fileName || sb?.fileName, item.name);

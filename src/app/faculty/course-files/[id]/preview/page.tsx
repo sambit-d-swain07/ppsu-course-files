@@ -64,7 +64,7 @@ const CHECKLIST_ITEMS = [
   { index: 16, name: 'CO Attainment output sheet' },
   { index: 17, name: 'PO Attainment output sheet' },
   { index: 18, name: 'Action to be taken for next year based on CO attainment' },
-  { index: 19, name: 'Lecture notes (Out of 20 Marks)' }
+  { index: 19, name: 'Lecture notes' }
 ];
 
 const TH: React.CSSProperties = { border: '1px solid #000', padding: '6px 10px', background: '#f5f5f5', fontWeight: 'bold', textAlign: 'center', fontSize: '12px' };
@@ -123,8 +123,8 @@ function PageHeader({ cf }: { cf: any }) {
   );
 }
 
-function getAllUploadedFiles(db: any, sb: any, itemIndex?: number): { fileUrl: string; fileName?: string }[] {
-  const files: { fileUrl: string; fileName?: string }[] = [];
+function getAllUploadedFiles(db: any, sb: any, itemIndex?: number, subject?: any, cf?: any): { fileUrl: string; fileName?: string; label?: string }[] {
+  const files: { fileUrl: string; fileName?: string; label?: string }[] = [];
   const hasStructuredTableData = (() => {
     if (!sb || typeof sb !== 'object') return false;
     if (itemIndex === 4) {
@@ -136,13 +136,13 @@ function getAllUploadedFiles(db: any, sb: any, itemIndex?: number): { fileUrl: s
       const hasStudents = Array.isArray(sb.students) && sb.students.length > 0;
       return hasBatches || hasBatchRows || hasStudents;
     }
-    if (itemIndex === 9) {
+    if (itemIndex === 9 || itemIndex === 15) {
       return Array.isArray(sb.students) && sb.students.length > 0;
     }
     return false;
   })();
 
-  const add = (fUrl?: string, fName?: string) => {
+  const add = (fUrl?: string, fName?: string, label?: string) => {
     if (fUrl && typeof fUrl === 'string' && fUrl.trim()) {
       let targetUrl = fUrl.trim();
       const lowerName = String(fName || '').trim().toLowerCase();
@@ -150,7 +150,13 @@ function getAllUploadedFiles(db: any, sb: any, itemIndex?: number): { fileUrl: s
       if (lowerName.endsWith('structured-data.json')) return;
       if (lowerUrl.startsWith('#') || lowerUrl.startsWith('inline://')) return;
       if (hasStructuredTableData) {
-        if (lowerName.endsWith('.csv') || lowerName.endsWith('.json') || lowerUrl.endsWith('.csv') || lowerUrl.includes('data:text/csv')) {
+        if (
+          lowerName.endsWith('.csv') ||
+          lowerName.endsWith('.json') ||
+          lowerUrl.endsWith('.csv') ||
+          lowerUrl.includes('data:text/csv') ||
+          (itemIndex === 15 && /\.(xlsx?|csv)(\?.*)?$/i.test(lowerName || lowerUrl))
+        ) {
           return;
         }
       }
@@ -158,10 +164,37 @@ function getAllUploadedFiles(db: any, sb: any, itemIndex?: number): { fileUrl: s
         targetUrl = `/api/upload/${targetUrl}`;
       }
       if (!files.some(f => f.fileUrl === targetUrl)) {
-        files.push({ fileUrl: targetUrl, fileName: fName || 'Document' });
+        files.push({ fileUrl: targetUrl, fileName: fName || 'Document', ...(label ? { label } : {}) });
       }
     }
   };
+
+  if (itemIndex === 2) {
+    const ctName = subject?.courseTeacher?.name || cf?.facultyName || cf?.faculty?.name || 'Course Teacher';
+    const ctLabel = `Course Teacher: ${ctName}`;
+    add(db?.fileUrl, db?.fileName, ctLabel);
+    add(db?.sharedFileUrl, db?.sharedFileName, ctLabel);
+    if (sb && typeof sb === 'object') {
+      add(sb.fileUrl, sb.fileName, ctLabel);
+      add(sb.sharedFileUrl, sb.sharedFileName, ctLabel);
+      add(sb.timetable?.fileUrl, sb.timetable?.fileName, ctLabel);
+      add(sb.file?.fileUrl, sb.file?.fileName, ctLabel);
+    }
+    const batchSubs: any[] = Array.isArray(db?.batchSubmissions) ? db.batchSubmissions : [];
+    const batchTeachers: Record<string, string | undefined> = {
+      A: subject?.labTeacherA?.name,
+      B: subject?.labTeacherB?.name,
+      C: subject?.labTeacherC?.name,
+    };
+    for (const batchCode of ['A', 'B', 'C']) {
+      const matches = batchSubs.filter((b: any) => String(b?.batch || '').toUpperCase() === batchCode && b?.fileUrl);
+      for (const b of matches) {
+        const tName = batchTeachers[batchCode] || b.facultyName || `Batch ${batchCode}`;
+        add(b.fileUrl, b.fileName, `Batch ${batchCode} Lab Teacher: ${tName}`);
+      }
+    }
+    return files;
+  }
   const scanFiles = (value: any, fallbackName?: string) => {
     if (!value || typeof value !== 'object') return;
     if (Array.isArray(value)) {
@@ -652,11 +685,18 @@ function FileEmbed({ url, name }: { url: string; name?: string }) {
   return <PdfPagesViewer url={url} name={name} />;
 }
 
-function UploadedFileEmbeds({ files }: { files: { fileUrl: string; fileName?: string }[] }) {
+function UploadedFileEmbeds({ files }: { files: { fileUrl: string; fileName?: string; label?: string }[] }) {
   return (
     <>
       {files.map((file, i) => (
-        <FileEmbed key={`${file.fileUrl}-${i}`} url={file.fileUrl} name={file.fileName} />
+        <div key={`${file.fileUrl}-${i}`}>
+          {file.label && (
+            <div style={{ maxWidth: '860px', margin: '10px auto 4px auto', padding: '6px 12px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '4px', fontSize: '12px', fontWeight: 700, color: '#1e3a8a' }}>
+              {file.label}
+            </div>
+          )}
+          <FileEmbed url={file.fileUrl} name={file.fileName} />
+        </div>
       ))}
     </>
   );
@@ -1001,7 +1041,7 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
         {CHECKLIST_ITEMS.map((item) => {
           const db = dbi(item.index);
           const sb = subs(item.index);
-          const uploadedFiles = getAllUploadedFiles(db, sb, item.index);
+          const uploadedFiles = getAllUploadedFiles(db, sb, item.index, cf.subject, cf);
           const url = uploadedFiles[0]?.fileUrl || db?.fileUrl || db?.sharedFileUrl;
           const fn  = uploadedFiles[0]?.fileName || db?.fileName || db?.sharedFileName;
 
@@ -1821,6 +1861,46 @@ export default function MergedCourseFilePreviewPage({ params }: { params: Promis
                 </div>
               </div>
             );
+          }
+
+          if (item.index === 15) {
+            const students15 = Array.isArray(sb?.students) ? sb.students : [];
+            if (students15.length > 0) {
+              return (
+                <div key={item.index}>
+                  {dividerPage}
+                  <div className="preview-page" style={{ ...PAGE }}>
+                    <PageHeader cf={cf} />
+                    <div style={{ fontWeight: 'bold', fontSize: '14px', textDecoration: 'underline', textTransform: 'uppercase', marginBottom: '16px', letterSpacing: '0.3px' }}>
+                      {item.index}. {item.name} — GRADE SHEET &amp; RESULT ANALYSIS
+                    </div>
+                    <table style={TBLSTYLE}>
+                      <thead>
+                        <tr>
+                          <th style={{ ...TH, width: '40px' }}>Sr</th>
+                          <th style={TH}>Enrolment No</th>
+                          <th style={{ ...TH, textAlign: 'left' }}>Student Name</th>
+                          <th style={{ ...TH, width: '55px' }}>Batch</th>
+                          <th style={{ ...TH, width: '70px', backgroundColor: '#fef3c7' }}>Grade</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {students15.map((st: any, i: number) => (
+                          <tr key={i}>
+                            <td style={TDC}>{i + 1}</td>
+                            <td style={TDC}>{st.enrolmentNumber || st.studentId || '—'}</td>
+                            <td style={TD}>{st.name || st.studentName || '—'}</td>
+                            <td style={TDC}>{st.batch || 'A'}</td>
+                            <td style={{ ...TDC, fontWeight: 'bold' }}>{st.theoryGrade ?? st.grade ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <UploadedFileEmbeds files={uploadedFiles} />
+                </div>
+              );
+            }
           }
 
           if (item.index === 18) {
