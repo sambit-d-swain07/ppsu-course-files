@@ -389,6 +389,28 @@ function collectUniqueEntries(
     return uniqueEntries;
   }
 
+  if (itemIndex === 11 || itemIndex === 12) {
+    if (subsObj) {
+      [subsObj.timetable, subsObj.questionPaper, subsObj.sampleAnswerSheet, subsObj.marksFile, subsObj.file].forEach((sf) => {
+        if (sf) addEntry(sf.fileUrl || sf.url, sf.fileName || sf.name);
+      });
+      if (Array.isArray(subsObj.additionalDocuments)) {
+        subsObj.additionalDocuments.forEach((d: any) => {
+          if (d) addEntry(d.fileUrl || d.url, d.fileName || d.name);
+        });
+      }
+    }
+    const seenUrls11 = new Set<string>();
+    const unique11: Array<{ key: string; url?: string; fileName?: string }> = [];
+    for (const e of entries) {
+      const normUrl = String(e.url || '').trim();
+      if (!normUrl || seenUrls11.has(normUrl)) continue;
+      seenUrls11.add(normUrl);
+      unique11.push({ key: normUrl, ...e });
+    }
+    return unique11;
+  }
+
   if (item?.fileUrl || item?.fileName) addEntry(item.fileUrl, item.fileName);
   if (item?.sharedFileUrl || item?.sharedFileName) addEntry(item.sharedFileUrl, item.sharedFileName);
 
@@ -948,7 +970,10 @@ export async function generatePdfWithReport(cf: any, checklist: any[], subject?:
     const sb = subs(item.index);
     const entries = collectUniqueEntries(db, sb, item.index, subject, cf);
     const dbHasRealFile = Boolean(db?.fileName && !String(db.fileName).toLowerCase().endsWith('structured-data.json'));
-    const isUploaded = Boolean(db?.status === 'UPLOADED' || dbHasRealFile || db?.fileUrl || db?.sharedFileUrl || entries.length > 0);
+    const isUploaded =
+      item.index === 11 || item.index === 12
+        ? entries.length > 0
+        : Boolean(db?.status === 'UPLOADED' || dbHasRealFile || db?.fileUrl || db?.sharedFileUrl || entries.length > 0);
 
     const itemDividerContent: any[] = [
       {

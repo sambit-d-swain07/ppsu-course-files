@@ -19,6 +19,25 @@ const SHARED_ITEMS = [
   { index: 18, name: 'Item 18 — Action to be taken for next year based on CO Attainment', category: 'Institutional' }
 ];
 
+function isSharedItemUploaded(item: { index: number }, doc: any, parsedSubs: any): boolean {
+  if (!doc) return false;
+  if (item.index === 11 || item.index === 12) {
+    return Boolean(parsedSubs?.timetable?.fileUrl && parsedSubs?.questionPaper?.fileUrl);
+  }
+  const hasLegacyText = Boolean(
+    item.index === 1 &&
+    !doc?.fileName &&
+    doc?.subItemsJson &&
+    Object.values(parsedSubs).some((v: any) => v && (v.fileName || v.textContent?.trim()))
+  );
+  return Boolean(
+    doc.status === 'UPLOADED' ||
+    doc.fileName ||
+    hasLegacyText ||
+    (doc.subItemsJson && Object.values(parsedSubs).some((v: any) => v && (v.fileName || v.textContent?.trim())))
+  );
+}
+
 const SUB_KEY_CONFIG: Record<string, { label: string; required?: boolean }> = {
   lessonPlanLecture: { label: '(a) Lesson Plan — Lecture', required: true },
   lessonPlanLab: { label: '(b) Lesson Plan — Lab', required: false },
@@ -586,11 +605,7 @@ export default function FacultyCourseCoordinatorPage() {
                   if (doc?.subItemsJson) {
                     try { parsed = JSON.parse(doc.subItemsJson); } catch (e) {}
                   }
-                  return doc && (
-                    doc.status === 'UPLOADED' ||
-                    doc.fileName ||
-                    (doc.subItemsJson && Object.values(parsed).some((v: any) => v && (v.fileName || v.textContent?.trim())))
-                  );
+                  return isSharedItemUploaded(item, doc, parsed);
                 }).length} / {SHARED_ITEMS.length} Uploaded
             </Badge>
           </Card.Header>
@@ -627,21 +642,15 @@ export default function FacultyCourseCoordinatorPage() {
                     Object.values(parsedSubs).some((v: any) => v && (v.fileName || v.textContent?.trim()))
                   );
 
-                  const isUploaded = Boolean(
-                    doc && (
-                      doc.status === 'UPLOADED' ||
-                      doc.fileName ||
-                      hasLegacyText ||
-                      (doc.subItemsJson && Object.values(parsedSubs).some((v: any) => v && (v.fileName || v.textContent?.trim())))
-                    )
-                  );
+                  const isUploaded = isSharedItemUploaded(item, doc, parsedSubs);
+                  const hideLegacyMainFile = item.index === 11 || item.index === 12;
 
                   return (
                     <tr key={item.index} className={isUploaded ? 'table-success-subtle' : ''}>
                       <td className="ps-4 fw-bold font-mono-ppsu">#{item.index}</td>
                       <td style={{ maxWidth: 500, wordBreak: 'break-word' }}>
                         <div className="fw-semibold text-dark">{item.name}</div>
-                        {doc?.fileName && (
+                        {doc?.fileName && !hideLegacyMainFile && (
                           <div className="small text-success font-mono-ppsu mt-0.5">
                             ✓ {doc.fileName}
                           </div>
@@ -755,7 +764,7 @@ export default function FacultyCourseCoordinatorPage() {
                           </div>
                         ) : (
                           <div className="d-flex justify-content-end align-items-center gap-2 flex-wrap">
-                            {doc?.fileUrl && (
+                            {doc?.fileUrl && !hideLegacyMainFile && (
                               <Button
                                 size="sm"
                                 variant="outline-info"
@@ -832,14 +841,8 @@ export default function FacultyCourseCoordinatorPage() {
                     Object.values(parsedSubs).some((v: any) => v && (v.fileName || v.textContent?.trim()))
                   );
 
-                  const isUploaded = Boolean(
-                    doc && (
-                      doc.status === 'UPLOADED' ||
-                      doc.fileName ||
-                      hasLegacyText ||
-                      (doc.subItemsJson && Object.values(parsedSubs).some((v: any) => v && (v.fileName || v.textContent?.trim())))
-                    )
-                  );
+                  const isUploaded = isSharedItemUploaded(item, doc, parsedSubs);
+                  const hideLegacyMainFile = item.index === 11 || item.index === 12;
 
                   return (
                     <div
@@ -872,7 +875,7 @@ export default function FacultyCourseCoordinatorPage() {
                         )}
                       </div>
 
-                      {doc?.fileName && (
+                      {doc?.fileName && !hideLegacyMainFile && (
                         <div className="small text-success font-mono-ppsu mb-2 p-2 bg-white rounded border">
                           📄 {doc.fileName}
                         </div>

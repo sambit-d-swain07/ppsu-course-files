@@ -211,6 +211,20 @@ function getAllUploadedFiles(db: any, sb: any, itemIndex?: number, subject?: any
     });
   };
 
+  if (itemIndex === 11 || itemIndex === 12) {
+    if (sb && typeof sb === 'object') {
+      [sb.timetable, sb.questionPaper, sb.sampleAnswerSheet, sb.marksFile, sb.file].forEach((sf) => {
+        if (sf && typeof sf === 'object') add(sf.fileUrl || sf.url, sf.fileName || sf.name);
+      });
+      if (Array.isArray(sb.additionalDocuments)) {
+        sb.additionalDocuments.forEach((d: any) => {
+          if (d && typeof d === 'object') add(d.fileUrl || d.url, d.fileName || d.name);
+        });
+      }
+    }
+    return files;
+  }
+
   add(db?.fileUrl, db?.fileName);
   add(db?.sharedFileUrl, db?.sharedFileName);
 
